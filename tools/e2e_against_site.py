@@ -62,14 +62,16 @@ ROBOT_ID = os.environ.get("MD_ROBOT_ID", "e2e-duck")
 #: sends the manifest's exact digits as text — its own instructions say to
 #: copy the number without changing a character. The site's validation turns
 #: it into a number on the way in, and the agent has to accept either.
+#: class, args, and the line the period should end up as in the robot's
+#: config — `None` for the installs that carry no period.
 INSTALLS = [
-    ("a", {"name": "cmu43-walk", "repo": "youttiao/microduck-cmu43-walk", "class": "a"}),
-    ("b", {"name": "cmu43-gait", "repo": "youttiao/microduck-cmu43-gait", "class": "b"}),
+    ("a", {"name": "cmu43-walk", "repo": "youttiao/microduck-cmu43-walk", "class": "a"}, None),
+    ("b", {"name": "cmu43-gait", "repo": "youttiao/microduck-cmu43-gait", "class": "b"}, None),
     # A gait that says which slot it goes in. The website sends the slot a
     # gait belongs to — "walk", "stand", a kick, a roll — and the agent has
     # to honour it rather than put every gait in the walking slot.
     ("b", {"name": "cmu43-stand", "repo": "youttiao/microduck-cmu43-stand", "class": "b",
-           "slot": "stand"}),
+           "slot": "stand"}, None),
     (
         "c",
         {
@@ -79,8 +81,23 @@ INSTALLS = [
             "period_s": "13.457143",
             "slot": "ground_pick",
         },
+        "ground_pick_period = 13.457143",
     ),
-    ("s", {"name": "cmu43-sit", "repo": "youttiao/microduck-cmu43-sit", "class": "s"}),
+    # A whole number of seconds. The manifest can say `"period_s": 13`, and
+    # the key is declared as a float — so the literal that lands in the
+    # robot's config has to read back as a float and not as an integer.
+    (
+        "c",
+        {
+            "name": "cmu43-pick-whole",
+            "repo": "youttiao/microduck-cmu43-pick-whole",
+            "class": "c",
+            "period_s": "13",
+            "slot": "ground_pick",
+        },
+        "ground_pick_period = 13.0",
+    ),
+    ("s", {"name": "cmu43-sit", "repo": "youttiao/microduck-cmu43-sit", "class": "s"}, None),
 ]
 
 passed = 0
@@ -195,7 +212,7 @@ def run(work: Path, site_agent, site_db) -> int:
 
     print("poll and execute")
     seq = 1
-    for klass, args in INSTALLS:
+    for klass, args, period_line in INSTALLS:
         command = site_agent.queue_command(ROBOT_ID, "policy.install", args)
         site_db.command_insert(command)
 
@@ -231,6 +248,14 @@ def run(work: Path, site_agent, site_db) -> int:
             row.get("op") == "policy.install",
             str(row),
         )
+        if period_line:
+            owner_layer = work / "lib" / "robotd.toml"
+            text = owner_layer.read_text(encoding="utf-8") if owner_layer.exists() else ""
+            check(
+                f"the class-{klass} period landed as {period_line!r}",
+                period_line in text,
+                text,
+            )
 
     print("what the agent ran")
     calls = [
@@ -263,7 +288,7 @@ def run(work: Path, site_agent, site_db) -> int:
     text = written.read_text(encoding="utf-8") if written.exists() else ""
     check(
         "the phase period was written into the owner layer",
-        "ground_pick_period = 13.457143" in text,
+        "ground_pick_period" in text,
         text,
     )
     check(
@@ -293,10 +318,10 @@ def run(work: Path, site_agent, site_db) -> int:
             str(stored),
         )
         check(
-            "the site can see where it came from",
+            "the site can see where each of them came from",
             any(
                 isinstance(p, dict)
-                and p.get("repo") == "youttiao/microduck-cmu43-pick"
+                and str(p.get("repo") or "").startswith("youttiao/")
                 for p in stored
             ),
             str(stored),

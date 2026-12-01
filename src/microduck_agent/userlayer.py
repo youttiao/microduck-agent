@@ -268,7 +268,7 @@ def format_value(kind: str, value: Any) -> str:
             number = _finite(text)
             if number is None:
                 raise ConfigError(f"expected a number, got {value!r}")
-            return text
+            return _float_literal(text)
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             raise ConfigError(f"expected a number, got {value!r}")
         number = _finite(value)
@@ -276,6 +276,26 @@ def format_value(kind: str, value: Any) -> str:
             raise ConfigError("a period has to be a real number of seconds")
         return repr(number)
     raise ConfigError(f"unknown kind {kind!r}")
+
+
+#: A TOML integer literal. The key this is written into is declared as a
+#: float, and TOML's integer and float are different types.
+_INTEGER_RE = re.compile(r"^[+-]?[0-9][0-9_]*$")
+
+
+def _float_literal(text: str) -> str:
+    """The text, as a TOML literal that reads back as a FLOAT.
+
+    A manifest can say ``"period_s": 13`` — an integer, and a whole number of
+    seconds. Written verbatim that is a TOML *integer*, in a key upstream
+    declares as a float. Serde would accept it (its ``f64`` visitor takes
+    integers), so it is not a failure today — but the literal should say what
+    it is, rather than lean on the deserializer's leniency. ``"13"`` becomes
+    ``"13.0"``; ``"13.457143"`` is untouched.
+    """
+    if _INTEGER_RE.match(text):
+        return repr(float(text))
+    return text
 
 
 def _finite(value: Any) -> float | None:

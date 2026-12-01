@@ -254,6 +254,32 @@ def test_a_period_that_arrives_as_a_number_is_written_from_it(tmp_path):
     assert "ground_pick_period = 13.457143" in written
 
 
+def test_a_period_that_is_a_whole_number_is_written_as_a_float(tmp_path):
+    # A manifest can say `"period_s": 13` — an integer. Written verbatim that
+    # is a TOML *integer*, in a key upstream declares as a float. Serde would
+    # take it, but the literal should say what it is.
+    writer = make_writer(tmp_path)
+    writer.ensure("policy.ground_pick_period", "13")
+    written = writer.user_path.read_text(encoding="utf-8")
+    assert "ground_pick_period = 13.0" in written
+    assert "ground_pick_period = 13\n" not in written
+
+
+def test_a_period_with_a_fraction_is_written_as_it_arrived(tmp_path):
+    writer = make_writer(tmp_path)
+    writer.ensure("policy.ground_pick_period", "13.457143")
+    written = writer.user_path.read_text(encoding="utf-8")
+    assert "ground_pick_period = 13.457143" in written
+
+
+def test_a_period_in_exponent_form_is_left_alone(tmp_path):
+    # "1e3" is already a TOML float; an exponent is not an integer literal.
+    writer = make_writer(tmp_path)
+    writer.ensure("policy.ground_pick_period", "1e1")
+    written = writer.user_path.read_text(encoding="utf-8")
+    assert "ground_pick_period = 1e1" in written
+
+
 def test_the_written_file_is_valid_toml(tmp_path):
     # The daemon parses this file with `deny_unknown_fields`. A file it
     # rejects is a robot that runs the wrong config and says it is degraded.

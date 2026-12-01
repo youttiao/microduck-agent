@@ -161,6 +161,20 @@ also works — it just needs a terminal.
 `policy.install` may write the two keys above, and only those, and only when
 a policy needs them.
 
+Where it goes is decided by the **class**, and the class comes from the
+policy's own manifest rather than from the website:
+
+| class | what it is | where it goes |
+|---|---|---|
+| `a` | a one-shot | a skill, by name |
+| `b` | a perpetual gait | a slot — `walk` unless the site names one |
+| `c` | a phase-driven move | `ground_pick`, and nowhere else |
+| `s` | the posture-flagged one | `sitstand` |
+
+A class-`c` or class-`s` policy named a slot that is not its own is
+**refused**: a phase policy put in another slot runs on a command it was
+never trained against, and moves plausibly and wrongly.
+
 Every heartbeat also carries **what the duck has installed**, read from the
 robot itself — so a policy the owner installed by hand is on it too:
 

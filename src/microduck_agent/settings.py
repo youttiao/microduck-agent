@@ -55,6 +55,9 @@ class Settings:
     robot_name: str
     poll_path: str = POLL_PATH
     heartbeat_interval_s: float = 30.0
+    #: How stale the list of installed policies may get before it is read
+    #: again. It is refreshed the moment the agent changes it.
+    policies_ttl_s: float = 300.0
     command_max_skew_s: float = 60.0
     poll_hold_s: float = 25.0
     poll_backoff_max_s: float = 5.0
@@ -110,6 +113,7 @@ def load_settings(path: Path | None = None) -> Settings:
         "robot_name",
         "poll_path",
         "heartbeat_interval_s",
+        "policies_ttl_s",
         "command_max_skew_s",
         "poll_hold_s",
         "poll_backoff_max_s",
@@ -128,6 +132,7 @@ def load_settings(path: Path | None = None) -> Settings:
         robot_name=str(raw.get("robot_name") or raw["robot_id"]),
         poll_path=str(raw.get("poll_path") or POLL_PATH),
         heartbeat_interval_s=float(raw.get("heartbeat_interval_s", 30.0)),
+        policies_ttl_s=float(raw.get("policies_ttl_s", 300.0)),
         command_max_skew_s=float(raw.get("command_max_skew_s", 60.0)),
         poll_hold_s=float(raw.get("poll_hold_s", 25.0)),
         poll_backoff_max_s=float(raw.get("poll_backoff_max_s", 5.0)),

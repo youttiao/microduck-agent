@@ -86,7 +86,13 @@ def run(work: Path) -> int:
     os.environ["FAKE_ROBOTCTL_STATE"] = str(work / "state.json")
     # The robot already has one skill on it, so the transcript can run one.
     (work / "state.json").write_text(
-        json.dumps({"skills": ["polite-bow"]}), encoding="utf-8"
+        json.dumps(
+            {
+                "skills": ["polite-bow"],
+                "skill_sources": {"polite-bow": "youttiao/microduck-cmu43-walk"},
+            }
+        ),
+        encoding="utf-8",
     )
 
     writer = userlayer.ConfigWriter(
@@ -204,6 +210,13 @@ def run(work: Path) -> int:
         print(f"       {line}")
     print("   -> robotctl policy load ground_pick youttiao/microduck-cmu43-pick")
     print("   -> robot.reloadPolicies   (robotd re-reads [policy] from disk)")
+
+    # ── what the owner can now see ───────────────────────────────────────
+    rule("the next heartbeat — what the owner's page shows")
+    agent._maybe_heartbeat()
+    beat = client.heartbeats[-1]
+    for entry in beat["policies"]:
+        print(f"       {entry['name']:14s} {entry['repo']}  ({entry['class']}, {entry['origin']})")
 
     # ── what the site was told ────────────────────────────────────────────
     rule("what the site was told, in order")

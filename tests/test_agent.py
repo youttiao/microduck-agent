@@ -398,6 +398,91 @@ def test_a_revoked_token_stops_the_agent(tmp_path):
     assert agent.run_forever() == 2
 
 
+def test_the_heartbeat_says_what_the_duck_has_installed(tmp_path):
+    # The owner's page shows this, and the protocol has always said the
+    # heartbeat carries it. It is the robot's own answer, not the agent's
+    # memory of what it did: a policy installed by hand is on the duck too.
+    listing = json.dumps(
+        {
+            "policies": {
+                "slots": [
+                    {
+                        "slot": "ground_pick",
+                        "path": "/var/lib/robot/policies/youttiao/microduck-cmu43-pick/v3/x.onnx",
+                        "origin": "community",
+                        "overridden": True,
+                        "error": None,
+                    }
+                ],
+                "skills": [],
+            },
+            "skills": {"skills": [], "built_in": []},
+        }
+    )
+
+    def run(argv):
+        from microduck_agent.executor import Outcome
+
+        if argv[:3] == ["robotctl", "policy", "list"]:
+            return Outcome(status="ok", exit_code=0, stdout=listing)
+        return Outcome(status="ok", exit_code=0, stdout="ok\n")
+
+    agent, client, _ = make_agent(tmp_path, [], run=run)
+    agent._maybe_heartbeat()
+    beat = client.heartbeats[-1]
+    assert beat["policies"] == [
+        {
+            "name": "ground_pick",
+            "repo": "youttiao/microduck-cmu43-pick",
+            "class": "c",
+            "origin": "community",
+            "path": "/var/lib/robot/policies/youttiao/microduck-cmu43-pick/v3/x.onnx",
+        }
+    ]
+
+
+def test_a_robot_that_cannot_be_read_keeps_the_last_list_it_knew(tmp_path):
+    # A heartbeat that cannot read the robot is not a heartbeat that may
+    # claim the robot has nothing installed.
+    listing = json.dumps(
+        {
+            "policies": {
+                "slots": [
+                    {
+                        "slot": "ground_pick",
+                        "path": "/var/lib/robot/policies/youttiao/pick/v3/x.onnx",
+                        "origin": "community",
+                        "overridden": True,
+                        "error": None,
+                    }
+                ],
+                "skills": [],
+            },
+            "skills": {"skills": [], "built_in": []},
+        }
+    )
+    state = {"fail": False}
+
+    def run(argv):
+        from microduck_agent.executor import Outcome
+
+        if argv[:3] == ["robotctl", "policy", "list"]:
+            if state["fail"]:
+                return Outcome(status="failed", exit_code=1, stderr="robotd is not running")
+            return Outcome(status="ok", exit_code=0, stdout=listing)
+        return Outcome(status="ok", exit_code=0, stdout="ok\n")
+
+    agent, client, _ = make_agent(tmp_path, [], run=run)
+    agent._maybe_heartbeat()
+    assert len(client.heartbeats[-1]["policies"]) == 1
+
+    state["fail"] = True
+    agent.arming.arm(10)
+    agent._execute(_command("policy.install", {"class": "a", "repo": "o/n", "name": "x"}))
+    agent._maybe_heartbeat()
+    assert len(client.heartbeats[-1]["policies"]) == 1, "a failed read must not empty the list"
+
+
 def test_a_result_that_cannot_be_delivered_is_logged_not_retried(tmp_path):
     from microduck_agent.client import SiteError
 

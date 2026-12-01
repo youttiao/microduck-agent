@@ -212,10 +212,40 @@ what stops a double execution.
   "ts": 1767225600,
   "uptime_s": 9312,
   "health": { "state": "ok", "degraded": false, "raw": "…" },
-  "policies": [ { "name": "cmu43-walk", "repo": "youttiao/microduck-cmu43-walk", "class": "a" } ],
+  "policies": [
+    {
+      "name": "ground_pick",
+      "repo": "youttiao/microduck-cmu43-pick",
+      "class": "c",
+      "origin": "community",
+      "path": "/var/lib/robot/policies/youttiao/microduck-cmu43-pick/v3/alpha_pick.onnx"
+    }
+  ],
   "armed_until": null
 }
 ```
+
+`policies` is **what the robot has installed**, read from the robot itself
+(`robotctl policy list --json`), so a policy the owner installed by hand is
+on it too. Each entry:
+
+| field | where it comes from |
+|---|---|
+| `name` | the skill's name, or the slot's name |
+| `repo` | read out of the path — the library is laid out `<org>/<name>/<revision>/` so the path says where a policy came from. `null` for the official set and for a file somebody put on the robot |
+| `class` | the slot says: `ground_pick` → `c`, `sitstand` → `s`, the other slots → `b`, a skill → `a` |
+| `origin` | `official`, `community` or `local`, the way upstream decides it |
+| `path` | the file that is running |
+
+A slot that is **not** overridden is running the policy the image shipped, and
+is not listed: the list is everything on this duck that is not how the duck
+came. An empty list means the duck is stock.
+
+The agent refreshes this when it changes it, and otherwise every few
+minutes — not on every heartbeat, because shelling out to `robotctl` every
+thirty seconds for a list that does not change is a waste of the robot's
+time. A heartbeat that cannot read the robot keeps the last list it knew: a
+read that failed is not evidence that the duck has nothing.
 
 **response `200`** — `{}`.
 

@@ -233,6 +233,30 @@ def run(work: Path, site_agent, site_db) -> int:
     time.sleep(0.2)
     robot = site_db.robot_get(ROBOT_ID)
     check("the site saw the robot", robot is not None, "no robot row")
+    if robot is not None:
+        stored = robot.get("policies")
+        if isinstance(stored, str):
+            try:
+                stored = json.loads(stored)
+            except ValueError:
+                stored = []
+        stored = stored or []
+        check(
+            "the site can see what the duck has installed",
+            any(
+                isinstance(p, dict) and p.get("name") == "ground_pick" for p in stored
+            ),
+            str(stored),
+        )
+        check(
+            "the site can see where it came from",
+            any(
+                isinstance(p, dict)
+                and p.get("repo") == "youttiao/microduck-cmu43-pick"
+                for p in stored
+            ),
+            str(stored),
+        )
 
     print("cleanup")
     if hasattr(site_db, "robot_delete"):

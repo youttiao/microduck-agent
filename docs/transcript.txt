@@ -17,7 +17,7 @@ out a script of commands. Everything else is the real agent.
 
 -- the owner arms the duck — on the robot, not on the site -----------
    microduck-agent arm --minutes 10
-   -> armed until 21:01:46
+   -> armed until 21:18:18
    The site can see that. It cannot arm, extend, or shorten it.
 
 -- a motion op, inside the arming window -----------------------------
@@ -44,6 +44,10 @@ out a script of commands. Everything else is the real agent.
    -> robotctl policy load ground_pick youttiao/microduck-cmu43-pick
    -> robot.reloadPolicies   (robotd re-reads [policy] from disk)
 
+-- the next heartbeat — what the owner's page shows ------------------
+       ground_pick    youttiao/microduck-cmu43-pick  (c, community)
+       polite-bow     youttiao/microduck-cmu43-walk  (a, community)
+
 -- what the site was told, in order ----------------------------------
    1. ok       health
    2. ok       policy.list
@@ -54,8 +58,10 @@ out a script of commands. Everything else is the real agent.
    7. ok       policy.install
 
 -- every command the agent actually ran ------------------------------
+   $ robotctl policy list --json
    $ robotctl health
    $ robotctl policy list --json
    $ robotctl robot do polite-bow
    $ robotctl policy load ground_pick youttiao/microduck-cmu43-pick
+   $ robotctl policy list --json
 

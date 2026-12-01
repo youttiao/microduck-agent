@@ -161,6 +161,25 @@ also works — it just needs a terminal.
 `policy.install` may write the two keys above, and only those, and only when
 a policy needs them.
 
+Every heartbeat also carries **what the duck has installed**, read from the
+robot itself — so a policy the owner installed by hand is on it too:
+
+```json
+"policies": [
+  { "name": "ground_pick", "repo": "youttiao/microduck-cmu43-pick", "class": "c",
+    "origin": "community",
+    "path": "/var/lib/robot/policies/youttiao/microduck-cmu43-pick/v3/alpha_pick.onnx" }
+]
+```
+
+The **class** comes from the slot (`ground_pick` → `c`, `sitstand` → `s`, the
+other slots → `b`, a skill → `a`), and the **repo** out of the path: upstream
+lays its library out as `<org>/<name>/<revision>/` precisely *"so the path in
+`robotd.toml` says where a policy came from without anything having to look
+it up"*. A slot that is *not* overridden is running the policy the image
+shipped and is not listed — the list is everything on this duck that is not
+how the duck came.
+
 ## What the website cannot do
 
 Not under any flag, armed or not:

@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from . import executor as executor_module
-from . import ipc, robotconfig, userlayer
+from . import ipc, policies, robotconfig, userlayer
 from .arming import Arming, NonceMemory
 from .client import Client, Response, SiteError, backoff_delay
 from .ops import ACTUATING, BadRequest, OPS, build_argv
@@ -91,6 +91,9 @@ class Agent:
         self._seq = 0
         self._last_heartbeat = 0.0
         self._last_health: dict[str, Any] = {}
+        #: What the robot has installed, as the owner's page shows it.
+        self._policies: list[dict[str, Any]] = []
+        self._policies_at = 0.0
 
     # ── the loop ────────────────────────────────────────────────────────────
 
@@ -236,6 +239,10 @@ class Agent:
         # it is told to.
         if outcome.status == "ok" and op_name == "policy.install":
             note = self._reload_after_install(args)
+
+        # The list of what is installed has just changed, if it changed.
+        if outcome.status == "ok" and op_name in ("policy.install", "policy.remove", "pad.bind"):
+            self._refresh_policies(force=True)
 
         self._report(command_id, outcome.status, outcome=outcome, note=note, op=op_name)
         self._log(
@@ -450,17 +457,45 @@ class Agent:
         if self.clock() - self._last_heartbeat < self.settings.heartbeat_interval_s:
             return
         self._last_heartbeat = self.clock()
+        self._refresh_policies()
         payload = {
             "agent_id": self.client.agent_id,
             "ts": self._last_heartbeat,
             "uptime_s": int(self._last_heartbeat),
             "armed_until": self.arming.deadline(now=self.clock()) or None,
             "health": self._last_health,
+            "policies": self._policies,
         }
         try:
             self.client.heartbeat(payload)
         except SiteError as exc:
             self._log({"event": "heartbeat_failed", "error": str(exc)})
+
+    def _refresh_policies(self, *, force: bool = False) -> None:
+        """Ask the robot what it has installed, and remember it.
+
+        This is what the owner's page shows, so it has to be the robot's own
+        answer rather than the agent's memory of what it did: a policy
+        installed by hand is on the duck too.
+
+        It is read when something changes (an install, a remove, a bind) and
+        otherwise every few minutes — the heartbeat is every thirty seconds
+        and shelling out to ``robotctl`` that often for a list that does not
+        change would be a waste of the robot's time.
+        """
+        now = self.clock()
+        if not force and self._policies_at and now - self._policies_at < self.settings.policies_ttl_s:
+            return
+        argv = build_argv("policy.list", {})
+        outcome = self.run(argv)
+        if outcome.status != "ok":
+            # Keep the last good list. A heartbeat that cannot read the robot
+            # is not a heartbeat that may claim the robot has nothing.
+            self._log({"event": "policy_list_failed", "status": outcome.status})
+            return
+        self._policies = policies.parse_listing(outcome.stdout)
+        self._policies_at = now
+        self._log({"event": "policy_list", "count": len(self._policies)})
 
     def _state(self) -> dict[str, Any]:
         return {

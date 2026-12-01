@@ -31,11 +31,6 @@ ANSWERS: dict[tuple[str, ...], tuple[int, str, str]] = {
     ("health",): (0, "ok\nhealth: ok\n", ""),
     ("health", "--json"): (0, '{"state":"ok","degraded":false}\n', ""),
     ("version",): (0, "robotd 0.19.2\n", ""),
-    ("policy", "list", "--json"): (
-        0,
-        json.dumps({"slots": {"walk": "pollen-robotics/microduck-policies"}, "skills": []}) + "\n",
-        "",
-    ),
     ("policy", "search", "microduck"): (
         0,
         json.dumps([{"repo": "youttiao/microduck-cmu43-walk", "description": "a walk"}]) + "\n",
@@ -131,6 +126,68 @@ def answer_config_list(argv: list[str]) -> tuple[int, str, str] | None:
     return 0, json.dumps(rows) + "\n", ""
 
 
+def answer_policy_list() -> tuple[int, str, str]:
+    """`policy list --json` — the shape upstream actually returns.
+
+    Upstream's `robotctl policy list --json` is
+    `{"policies": {...}, "skills": {...}}`, where the slots carry the file
+    each one is running and whether the config overrides it, and the skills
+    are the one-shot policies.
+    """
+    state = load_state()
+    slots = []
+    for slot, source in sorted((state.get("slots") or {}).items()):
+        path = _library_path(source, f"{slot}.onnx")
+        slots.append(
+            {
+                "slot": slot,
+                "path": path,
+                "origin": "community",
+                "overridden": True,
+                "error": None,
+            }
+        )
+    for slot in ("walk", "stand"):
+        slots.append(
+            {
+                "slot": slot,
+                "path": f"/opt/robot/policies/current/alpha_{slot}.onnx",
+                "origin": "official",
+                "overridden": False,
+                "error": None,
+            }
+        )
+    skills = []
+    for name in state.get("skills") or []:
+        source = (state.get("skill_sources") or {}).get(name)
+        skills.append(
+            {
+                "name": name,
+                "path": _library_path(source, f"{name}.onnx") if source else None,
+                "duration": 1.2,
+            }
+        )
+    payload = {
+        "policies": {
+            "mode": "walk",
+            "enabled": True,
+            "slots": slots,
+            "skills": [],
+            "change_error": None,
+        },
+        "skills": {"skills": skills, "built_in": ["ground_pick", "sit_toggle"]},
+    }
+    return 0, json.dumps(payload) + "\n", ""
+
+
+def _library_path(repo: str | None, filename: str) -> str:
+    """Where a fetched policy lives: `<org>/<name>/<revision>/`, upstream's layout."""
+    if not repo or "/" not in repo:
+        return f"/opt/robot/policies/current/{filename}"
+    org, name = repo.split("/", 1)
+    return f"/var/lib/robot/policies/{org}/{name}/v1/{filename}"
+
+
 def answer_stateful(argv: list[str]) -> tuple[int, str, str] | None:
     """The commands that change the fake robot's state."""
     state = load_state()
@@ -147,6 +204,7 @@ def answer_stateful(argv: list[str]) -> tuple[int, str, str] | None:
         skills = state.setdefault("skills", [])
         if name not in skills:
             skills.append(name)
+        state.setdefault("skill_sources", {})[name] = source
         save_state(state)
         return 0, f"{name} added, 1.2s\n", ""
 
@@ -176,6 +234,8 @@ def main() -> int:
         return 1
 
     answer = answer_config_list(argv)
+    if answer is None:
+        answer = answer_policy_list() if tuple(argv) == ("policy", "list", "--json") else None
     if answer is None:
         answer = answer_stateful(argv)
     if answer is None:

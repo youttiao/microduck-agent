@@ -28,17 +28,28 @@ is not upstream's:
     neither create nor extend.
 
 The tier names above are mine; the placement is the argument. Upstream's own
-narrow table (``btd/src/route.rs``, shared by BLE and the LAN lane) permits
-``robot.do``, ``robot.loadPolicy`` and ``policy.install`` — so all three are
-permitted here too. What it refuses there and what we refuse here is the
-continuous-teleop family (``robot.move``, ``robot.head``, ``robot.look``,
-``robot.pose``, ``robot.mouth``), which is a control channel rather than a
-command, and everything credential-bearing or release-changing
-(``account.login``, ``net.connect``, ``os.apply``, ``os.switch``,
-``update.apply``, ``pin``, ``resetToGolden``, ``system.setPairingPin``).
+narrow table (``btd/src/route.rs``, shared by the BLE phone protocol and the
+wifi lane 9444) permits ``robot.do``, ``robot.loadPolicy`` and
+``policy.install`` — so all three are permitted here too. What it refuses
+there and what we refuse here is the **intent channel** — ``robot.move`` (a
+velocity twist), ``robot.head``, ``robot.look``, ``robot.pose``,
+``robot.mouth`` — which is a control channel rather than a command, and
+everything credential-bearing or release-changing (``account.login``,
+``net.connect``, ``os.apply``, ``os.switch``, ``update.apply``,
+``update.rollback``, ``pin``, ``resetToGolden``, ``system.setPairingPin``).
 
 Upstream's wide table (``mediad/src/route.rs``, the WebRTC/rendezvous one)
 permits teleop and refuses ``net.connect``. We take the narrow one.
+
+There is a second reason for the same line, and it is structural rather than a
+matter of taste: **``robotctl`` has no continuous-move command at all.** Its
+``robot`` namespace is ``init``, ``enable``, ``relax``, ``reboot-motors``,
+``do``, ``mode`` and ``look`` — and ``look`` points the camera at a point in
+the trunk frame, which is a pose and not a channel. An agent that only shells
+out to ``robotctl`` therefore **cannot drive the duck even in principle**,
+whatever it is asked to do. The permission tables decide whether a remote
+*transport* may drive; the tool decides what an agent sitting on the robot is
+even able to ask for.
 """
 
 from __future__ import annotations
@@ -52,10 +63,29 @@ Tier = Literal["read", "prepare", "actuate"]
 #: Arguments are validated against these before they reach a command line, and
 #: every invocation is executed as an argv list — never through a shell — so a
 #: value that slipped past the pattern still could not become a second command.
-NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
+#:
+#: The name rule is upstream's own, not a taste: a skill's name is whatever
+#: its manifest says, or — when the manifest says nothing — the **file stem**
+#: of the policy file (``Alpha_Walk.onnx`` → ``Alpha_Walk``). Upstream writes
+#: it into the robot's config as a TOML *string* and imposes no charset of its
+#: own, so a rule tighter than this would refuse names the real robot accepts.
+#: What is excluded here is what could not be a name at all: whitespace, a
+#: path separator, a quote, a leading dash (which would read as a flag), and
+#: the shell metacharacters.
+NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 REPO_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}/[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$")
 BUTTONS = ("a", "b", "x", "y", "lb", "rb")
 SLOTS = ("walk", "stand", "sitstand", "ground_pick", "kick_left", "kick_right", "roulade")
+
+#: Skill names the daemon implements itself, which nothing else may take over.
+#: Upstream: `DAEMON_OWNED_SKILLS` in `robotd-params`. A table entry
+#: answering to one of these is unreachable — `robot.do` matches the built-in
+#: first, so the entry sits in the list being offered and never runs.
+#:
+#: This blocks *installing* a skill under one of these names. It does not
+#: block *running* them: `robot.do ground_pick` is the robot's own trick, and
+#: that is exactly what a class-c policy is for.
+DAEMON_OWNED_SKILLS = ("ground_pick", "sit_toggle")
 
 #: The slots a community policy may be loaded into, by install class. A class-c
 #: policy is a phase-driven move and the daemon only drives a phase for
@@ -97,7 +127,7 @@ def _name(args: dict, key: str = "name") -> str:
     value = _require(args, key)
     if not NAME_RE.match(value):
         raise BadRequest(
-            f"{key} must be a bare lowercase word ([a-z0-9][a-z0-9-]{{0,31}}), got {value!r}"
+            f"{key} must be a bare name ([A-Za-z0-9][A-Za-z0-9._-]{{0,63}}), got {value!r}"
         )
     return value
 
@@ -136,20 +166,33 @@ def _install(args: dict) -> list[str]:
     klass = _require(args, "class")
     repo = _repo(args)
     if klass == "a":
-        return ["robotctl", "policy", "add", _name(args), repo]
+        name = _name(args)
+        if name in DAEMON_OWNED_SKILLS:
+            # Upstream refuses this too, with a message about the robot
+            # driving that skill itself. Saying so here means the site
+            # learns it before the download, not after.
+            raise BadRequest(
+                f"{name} is driven by the robot itself and cannot be a table entry — "
+                "it is already a skill on every robot"
+            )
+        return ["robotctl", "policy", "add", name, repo]
     if klass in CLASS_SLOT:
         slot = CLASS_SLOT[klass]
         if klass == "b":
             slot = _slot(args)
         elif "slot" in args:
-            # A class c or s policy has exactly one slot it can go in, and it
-            # is not the one the caller asked for. Silently doing the right
-            # thing anyway would hide a mistake in the site that sends this;
-            # refusing says what went wrong.
-            raise BadRequest(
-                f"a class-{klass} policy always goes in the {slot} slot, "
-                f"not {args.get('slot')!r}"
-            )
+            # A class c or s policy has exactly one slot it can go in. The
+            # site may say so — it computes the slot from the class and
+            # sends it — and that is fine, as long as it is the right one.
+            # What is refused is a slot that is NOT the right one, because
+            # that is the mistake worth catching: a phase policy put in
+            # another slot runs on a command it was never trained against.
+            asked = args.get("slot")
+            if asked != slot:
+                raise BadRequest(
+                    f"a class-{klass} policy always goes in the {slot} slot, "
+                    f"not {asked!r}"
+                )
         return ["robotctl", "policy", "load", slot, repo]
     raise BadRequest(f"class must be one of a, b, c, s — got {klass!r}")
 
@@ -255,7 +298,9 @@ ACTUATING = frozenset(op.name for op in OPS.values() if op.tier == "actuate")
 #: Never, from the website, armed or not. Listed so the refusal is visible in
 #: one place rather than implied by an omission.
 FORBIDDEN = (
-    "continuous teleop (robot.move / robot.head / robot.look / robot.pose / robot.mouth)",
+    "the intent channel (robot.move / robot.head / robot.look / robot.pose / robot.mouth)",
+    "drive.move — reserved in the protocol for a future streaming path; not "
+    "implemented, not enabled, and refused like any unknown op",
     "robot.stop, robot.shutdown, robot.setMode, robot.relax",
     "account.login / account.logout (credential-bearing)",
     "net.connect / net.forget (joins a network with a passphrase)",

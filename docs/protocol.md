@@ -252,6 +252,7 @@ say the robot is alive and well.
 | `policy.remove` | prepare | `robotctl policy remove <name>` |
 | `pad.bind` | prepare | `robotctl pad bind <button> <skill>` |
 | `skill.do` | **actuate** | `robotctl robot do <name>` — needs local arming |
+| `drive.move` | — | **RESERVED, NOT IMPLEMENTED, NOT ENABLED.** A streamed velocity twist; see the reserved section below. The agent refuses it like any unknown op. |
 
 `read` ops are answerable at any time. `prepare` ops change what the robot will
 do later but do not move it. `actuate` ops make it move **now** and are refused
@@ -260,6 +261,120 @@ unless the robot is locally armed.
 Arguments are typed and validated by the agent before anything runs. The
 website sends an `op` and a JSON object — **never a shell string**, never a
 command line. The agent builds the argv itself.
+
+## Reserved: a drive op that is NOT implemented and NOT enabled
+
+**This section reserves a shape. Nothing in it works, and nothing in it may
+be relied on.** The op name `drive.move` is reserved so that the site and the
+agent do not collide on it later, and the semantics are written down now
+because they are much cheaper to agree on before the server exists than after.
+
+It is here because the user asked how teleoperation would work, and the
+honest answer is that the two routes everybody imagines are the two that
+**cannot** drive.
+
+### Why the browser cannot drive the duck
+
+Upstream has three teleoperation paths, and they do **not** share a permission
+table:
+
+| path | transport | may drive? | table |
+|---|---|---|---|
+| `padd` | BLE gamepad | yes | — the controller is in your hand |
+| `netpadd` | LAN UDP (4210) | yes | none: it is an *intent client* of `robotd` on the local unix socket |
+| `mediad` | WebRTC / rendezvous | yes | `mediad/src/route.rs` — the wide one |
+
+`btd/src/route.rs` — the BLE phone protocol **and** the wifi lane 9444 —
+**refuses** `RobotMove`, `RobotHead`, `RobotLook`, `RobotPose` and
+`RobotMouth`. `mediad/src/route.rs` permits them.
+
+So the browser's two obvious routes — Web Bluetooth and the wifi lane — are
+exactly the two that **cannot** drive, because they share `btd`'s table. Web
+Bluetooth is Chromium-only and needs a pairing gesture besides, and a browser
+cannot speak Noise at all, which upstream says outright.
+
+The one route that works is the one this agent already sits on: the agent is
+**on the robot**, so it can do what `netpadd` does and send `RobotMove` on
+robotd's local unix socket. `robotctl` has no continuous-move command, so
+this would be raw JSON-RPC rather than a `robotctl` invocation — the same
+socket and the same framing this agent already uses for
+`robot.reloadPolicies`.
+
+### The deadman, which is what makes it survivable
+
+Two deadmen exist, one at each end, and both are already there:
+
+* **robotd's** — `[safety] deadman_ms`, default **500 ms**: *"Intent age past
+  which the velocity is zeroed. Stop, not limp."* If the frames stop arriving,
+  the robot stops walking **inside the daemon**. Nothing about the agent
+  being alive is required.
+* **netpadd's** — `[netpad] stale_ms`, default **300 ms**: how late a
+  datagram may be delivered and still drive. Late ones are **dropped**, so a
+  backlog on the link cannot be replayed into motion. And
+  `[netpad] timeout_ms`, default **1000 ms**, is where the client counts as
+  gone.
+
+Upstream's own validation ties them together: `stale_ms` must be above 0 and
+**below** `deadman_ms` (*"past the deadman it would keep a stalled client's
+last stick going"*), and `timeout_ms` must be at least `stale_ms`.
+
+### The shape, if it is ever built
+
+```json
+{
+  "id": "cmd_...",
+  "op": "drive.move",
+  "args": {
+    "frames": [
+      { "ts": 1767225600.123, "vx": 0.10, "vy": 0.0, "vyaw": 0.0 }
+    ]
+  },
+  "issued_at": 1767225600,
+  "expires_at": 1767225630,
+  "nonce": "<unique, never reused>"
+}
+```
+
+* `vx`, `vy`, `vyaw` are upstream's `MoveParams` — a velocity twist, in the
+  robot's trunk frame.
+* Every frame carries the **sender's** timestamp, `ts`. The agent applies a
+  frame **only while it is fresh** (`now - ts <= stale_ms`, 300 ms by
+  default), and **drops** the late ones. It never queues a frame and never
+  replays a backlog into motion.
+* The agent forwards at most **`max_hz`** frames a second — upstream's own
+  `netpad.max_hz`, default **30**, allowed range 10–100 — and sends a frame
+  only when the last send is at least one interval old, *"otherwise at the
+  next slot — never queued"*.
+* **Why that rate:** the deadman is 500 ms, so a frame rate below a couple of
+  hertz would let the deadman fire between frames. Upstream's floor is 10 Hz
+  (*"below a few Hz a held stick would outrun robotd's deadman"*), and its
+  default is 30 Hz. A usable rate is therefore **at least ~20 Hz**.
+
+### The transport's limit, stated plainly
+
+The current poll returns **one command per poll**, and the poll limit is
+120/min. That is nowhere near enough for 30 Hz. So the drive path needs the
+poll response to carry a **batch** of timestamped frames — the envelope gains
+a `frames` array and nothing else changes — or a second endpoint. The batch
+is the smaller change: the token, the nonce, the replay rules, the result
+envelope and the allowlist are all untouched. **The agent must never queue
+frames**: it applies each one only while it is fresh, and a late one is
+dropped.
+
+### The premise that is NOT solved
+
+The deadman makes a dropped link survivable. It does **not** make an
+unwatched duck safe.
+
+Upstream justifies its narrow BLE table with one sentence, repeated:
+
+> ten metres of radio range means whoever tapped it is looking at the robot
+
+A web channel does not satisfy that. The person holding the control may be
+thousands of kilometres away, and the duck may be on a table. If this is ever
+built it needs a **local presence requirement on the robot** — the owner
+holding a key, or a physical button being held — not only a deadman. The
+deadman is the *floor* of safety, not the answer.
 
 ## Errors
 

@@ -17,7 +17,7 @@ out a script of commands. Everything else is the real agent.
 
 -- the owner arms the duck — on the robot, not on the site -----------
    microduck-agent arm --minutes 10
-   -> armed until 17:09:24
+   -> armed until 21:01:46
    The site can see that. It cannot arm, extend, or shorten it.
 
 -- a motion op, inside the arming window -----------------------------

@@ -165,9 +165,14 @@ a policy needs them.
 
 Not under any flag, armed or not:
 
-* **continuous teleop** — `robot.move`, `robot.head`, `robot.look`,
-  `robot.pose`, `robot.mouth`. Upstream's BLE route table refuses these and
-  its WebRTC table permits them; we take the narrow one.
+* **the intent channel** — `robot.move`, `robot.head`, `robot.look`,
+  `robot.pose`, `robot.mouth`. Upstream's narrow route table refuses these
+  and its wide one permits them; we take the narrow one.
+* `drive.move` — **reserved in the protocol, not implemented and not
+  enabled.** The agent refuses it like any unknown op. The shape it would
+  take, and what would make it survivable, are written down in
+  [`docs/protocol.md`](docs/protocol.md) so the site and the agent do not
+  have to redesign anything later.
 * `robot.stop`, `robot.shutdown`, `robot.setMode`, `robot.relax`
 * `account.login` / `account.logout` — credential-bearing
 * `net.connect` — joins a network with a passphrase
@@ -178,6 +183,32 @@ Not under any flag, armed or not:
 * **any config key other than the two above**
 
 ### Why the narrow table
+
+**Because `robotctl` cannot drive the duck.** This is the strongest of the
+reasons and it is structural rather than a matter of policy: `robotctl`'s
+`robot` namespace is `init`, `enable`, `relax`, `reboot-motors`, `do`,
+`mode` and `look` — and `look` points the camera at a point in the trunk
+frame, which is a pose and not a channel. There is no velocity command
+anywhere in it. An agent that only shells out to `robotctl` therefore
+**cannot drive the duck even in principle**, whatever the site asks for.
+
+The upstream permission tables are the second reason, and they are about
+*transport* rather than about tools. Upstream has three teleoperation paths
+and they do not share a table:
+
+| path | transport | may drive? | table |
+|---|---|---|---|
+| `padd` | BLE gamepad | yes | — the controller is in your hand |
+| `netpadd` | LAN UDP (4210) | yes | none: it is an *intent client* of `robotd` on the local unix socket |
+| `mediad` | WebRTC / rendezvous | yes | `mediad/src/route.rs` — the wide one |
+
+`btd/src/route.rs` — the BLE phone protocol **and** the wifi lane 9444 —
+**refuses** the move calls; `mediad/src/route.rs` permits them. So the
+browser's two obvious routes, Web Bluetooth and the wifi lane, are exactly
+the two that **cannot** drive. (A browser also cannot speak Noise at all,
+which upstream says outright.) The only route that works is the one this
+agent already sits on: being on the robot, and talking to `robotd` on its
+local socket the way `netpadd` does.
 
 Upstream justifies the dangerous half of its BLE route table with one sentence,
 repeated:
@@ -194,6 +225,19 @@ here is not upstream's:
   presses a button.
 * **actuate** — makes the robot do something *now*. This is where a 25 cm
   biped can walk off a table, so it needs a local arming window.
+
+### The deadman is not the whole answer
+
+If a drive path is ever built, `robotd`'s deadman (`[safety] deadman_ms`,
+500 ms) stops the duck by itself when the frames stop arriving — inside the
+daemon, with nothing about the agent's health required. That is what makes a
+dropped link survivable.
+
+It does **not** make an unwatched duck safe. The sentence above — *whoever
+tapped it is looking at the robot* — is still unsolved by a deadman, and a
+web channel does not satisfy it. A real drive path would need a local
+presence requirement on the robot (the owner holding a key, or a button being
+held), not only a timeout.
 
 ## Arming
 
@@ -270,11 +314,19 @@ agent uses the Python standard library only and nothing else.
 ```sh
 python3 -m pytest tests/ -q          # no robot needed
 python3 tools/transcript.py           # a run against a fake robot
+sh tools/run_e2e.sh                   # the real agent against the real website
 python3 -m microduck_agent doctor     # on a robot
 ```
 
 `tests/fixtures/fake_robotctl` is a stand-in for `robotctl` that answers from
 a table, so the agent can be exercised with no robot at all.
+
+`tools/run_e2e.sh` is the one that talks to the other half: it starts the
+website's own server on a throwaway database with a self-signed certificate,
+runs the **real** agent — the real HTTPS client, the real register / poll /
+result / heartbeat exchange — against it, and checks that what the website
+recorded is what the agent did. It writes nothing to the website's data
+directory and touches nothing deployed.
 
 There are no third-party dependencies. The agent uses only the Python standard
 library, because it runs on a board nobody installs packages on.

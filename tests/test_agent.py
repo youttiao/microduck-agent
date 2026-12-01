@@ -199,6 +199,54 @@ def test_a_class_c_policy_cannot_be_put_in_another_slot():
         build_argv("policy.install", {"class": "c", "repo": "o/n", "slot": "walk"})
 
 
+def test_a_class_c_policy_may_state_its_slot():
+    # The site computes the slot from the class and sends it. That is not a
+    # mistake — refusing it would refuse every class-c install. Only a slot
+    # that is NOT the right one is a mistake.
+    assert build_argv("policy.install", {"class": "c", "repo": "o/n", "slot": "ground_pick"}) == [
+        "robotctl", "policy", "load", "ground_pick", "o/n",
+    ]
+    assert build_argv("policy.install", {"class": "s", "repo": "o/n", "slot": "sitstand"}) == [
+        "robotctl", "policy", "load", "sitstand", "o/n",
+    ]
+
+
+def test_a_name_upstream_would_accept_is_accepted():
+    # A skill's name is whatever its manifest says, or the file stem of the
+    # policy file — so `Alpha_Walk.onnx` arrives as `Alpha_Walk`. Upstream
+    # imposes no charset of its own, and the site does not either; a rule
+    # tighter than this would refuse names the real robot takes.
+    assert build_argv("policy.install", {"class": "a", "repo": "o/n", "name": "Alpha_Walk"}) == [
+        "robotctl", "policy", "add", "Alpha_Walk", "o/n",
+    ]
+    assert build_argv("policy.install", {"class": "a", "repo": "o/n", "name": "my.policy"}) == [
+        "robotctl", "policy", "add", "my.policy", "o/n",
+    ]
+
+
+def test_a_name_that_could_not_be_a_name_is_refused():
+    for bad in ("-leading-dash", "has space", "has/slash", 'has"quote', "semi;colon"):
+        with pytest.raises(BadRequest):
+            build_argv("policy.install", {"class": "a", "repo": "o/n", "name": bad})
+
+
+def test_a_skill_the_robot_drives_itself_cannot_be_installed():
+    # `ground_pick` and `sit_toggle` are the daemon's own; a table entry
+    # answering to one of them is unreachable. Upstream refuses it too.
+    for taken in ("ground_pick", "sit_toggle"):
+        with pytest.raises(BadRequest):
+            build_argv("policy.install", {"class": "a", "repo": "o/n", "name": taken})
+
+
+def test_the_robots_own_skills_can_still_be_run():
+    # Refusing the name for an INSTALL is not refusing to RUN it: running
+    # `ground_pick` is the robot's own trick, and that is what a class-c
+    # policy is for.
+    assert build_argv("skill.do", {"name": "ground_pick"}) == [
+        "robotctl", "robot", "do", "ground_pick",
+    ]
+
+
 # ── arming ──────────────────────────────────────────────────────────────────
 
 

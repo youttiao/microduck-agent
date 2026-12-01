@@ -193,6 +193,27 @@ def test_the_install_class_picks_the_right_command():
     ]
 
 
+def test_a_gait_without_a_slot_goes_to_the_walk_slot():
+    # The site does not send a slot for a class-b install, and a gait's slot
+    # is genuinely a choice — walk, stand, a kick, a roll. The site's own
+    # fallback is "walk", which is also the slot every other slot falls back
+    # to. Refusing here would refuse every gait install.
+    assert build_argv("policy.install", {"class": "b", "repo": "o/n"}) == [
+        "robotctl", "policy", "load", "walk", "o/n",
+    ]
+
+
+def test_a_gait_may_say_which_slot_it_goes_in():
+    assert build_argv("policy.install", {"class": "b", "repo": "o/n", "slot": "stand"}) == [
+        "robotctl", "policy", "load", "stand", "o/n",
+    ]
+
+
+def test_a_gait_may_not_be_put_in_a_slot_the_robot_has_not_got():
+    with pytest.raises(BadRequest):
+        build_argv("policy.install", {"class": "b", "repo": "o/n", "slot": "nose"})
+
+
 def test_a_class_c_policy_cannot_be_put_in_another_slot():
     # The slot comes from the class for c and s; a caller cannot override it.
     with pytest.raises(BadRequest):

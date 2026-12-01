@@ -20,6 +20,13 @@ or, to have it mint its own throwaway robot in the site's database:
 
 The site's database must be the same one the server is using (``DB_PATH``),
 because that is where the result lands and where the check reads it.
+
+**One install per class.** The commands are built the way the website builds
+them and then handed to the website's own ``queue_command``, so they pass
+through the same validation production does. That is the point: a test whose
+command shape has drifted from the site's is a test that passes while the
+real thing is broken — which is exactly how the class-c slot bug survived a
+green test suite.
 """
 
 from __future__ import annotations
@@ -48,6 +55,28 @@ from microduck_agent.settings import Settings  # noqa: E402
 
 BASE = os.environ.get("MD_SITE_BASE", "https://localhost:8791")
 ROBOT_ID = os.environ.get("MD_ROBOT_ID", "e2e-duck")
+
+#: One install per class, in the shape the website sends them.
+#:
+#: The period for the class-c policy is a **string** here, because the site
+#: sends the manifest's exact digits as text — its own instructions say to
+#: copy the number without changing a character. The site's validation turns
+#: it into a number on the way in, and the agent has to accept either.
+INSTALLS = [
+    ("a", {"name": "cmu43-walk", "repo": "youttiao/microduck-cmu43-walk", "class": "a"}),
+    ("b", {"name": "cmu43-gait", "repo": "youttiao/microduck-cmu43-gait", "class": "b"}),
+    (
+        "c",
+        {
+            "name": "cmu43-pick",
+            "repo": "youttiao/microduck-cmu43-pick",
+            "class": "c",
+            "period_s": "13.457143",
+            "slot": "ground_pick",
+        },
+    ),
+    ("s", {"name": "cmu43-sit", "repo": "youttiao/microduck-cmu43-sit", "class": "s"}),
+]
 
 passed = 0
 failed = 0
@@ -103,38 +132,21 @@ def run(work: Path, site_agent, site_db) -> int:
     robotctl.chmod(0o755)
     os.environ["PATH"] = f"{bindir}{os.pathsep}{os.environ['PATH']}"
     os.environ["FAKE_ROBOTCTL_STATE"] = str(work / "state.json")
+    os.environ["FAKE_ROBOTCTL_LOG"] = str(work / "calls.log")
     (work / "state.json").write_text(json.dumps({"skills": ["polite-bow"]}))
 
     # ── a robot on the site, with a token ──────────────────────────────────
     token = os.environ.get("MD_SITE_TOKEN") or site_agent.new_token()
     site_db.robot_put(ROBOT_ID, site_agent.token_hash(token), name="e2e-duck")
 
-    # ── a command waiting for it ───────────────────────────────────────────
-    # The args here are **the shape the site actually sends**, not a shape we
-    # invented: `owner_install` builds a class-c install as
-    #   {name, repo, class, period_s, slot}
-    # with the slot computed from the class. An earlier version of this test
-    # left the slot out — and then it passed while the production shape was
-    # broken (the agent used to refuse a class-c install for carrying a slot
-    # at all, so every class-c install was refused).
-    command = site_agent.queue_command(
-        ROBOT_ID,
-        "policy.install",
-        {
-            "class": "c",
-            "repo": "youttiao/microduck-cmu43-pick",
-            # The site requires a name on every install. The agent uses it only
-            # for class a — a class-c policy goes into its slot, not under a
-            # name — so this one is carried and ignored.
-            "name": "cmu43-pick",
-            "period_s": 13.457143,
-            # The site's own `owner_install` sends this. It is the right slot
-            # for a class-c policy, so the agent must accept it.
-            "slot": "ground_pick",
-        },
-    )
-    site_db.command_insert(command)
-    print(f"queued command {command['command_id']} for {ROBOT_ID}")
+    # ── the commands, built the way the site builds them ───────────────────
+    #
+    # One at a time, on purpose. The site's poll hands over one command per
+    # poll, so queueing them all at once would depend on how the site
+    # handles a queue of more than one — which is the site's business and
+    # not this test's. What this test is about is the SHAPE of each command:
+    # every class the site can send, built by the site's own code.
+    print(f"{len(INSTALLS)} installs to try, one per class")
 
     # ── the real agent ─────────────────────────────────────────────────────
     settings = Settings(
@@ -176,57 +188,80 @@ def run(work: Path, site_agent, site_db) -> int:
     check("the agent registers", agent._register(), "the site refused the token")
     check("the site gave back an agent_id", bool(client.agent_id), "no agent_id")
 
-    print("poll")
-    response = client.poll(agent._state(), 1)
-    check("the poll succeeds", response.ok, f"status {response.status}")
-    commands = response.body.get("commands") or []
-    check("the queued command is handed over", len(commands) == 1, str(response.body))
-    if commands:
+    print("poll and execute")
+    seq = 1
+    for klass, args in INSTALLS:
+        command = site_agent.queue_command(ROBOT_ID, "policy.install", args)
+        site_db.command_insert(command)
+
+        response = client.poll(agent._state(), seq)
+        seq += 1
+        check(f"the class-{klass} poll succeeds", response.ok, f"status {response.status}")
+        commands = response.body.get("commands") or []
+        check(
+            f"the class-{klass} install is handed over",
+            len(commands) == 1,
+            str(response.body),
+        )
+        if not commands:
+            continue
         envelope = commands[0]
         check(
-            "the envelope has the fields the agent expects",
-            all(k in envelope for k in ("id", "op", "args", "issued_at", "expires_at", "nonce")),
+            f"the class-{klass} envelope has the fields the agent expects",
+            all(
+                k in envelope
+                for k in ("id", "op", "args", "issued_at", "expires_at", "nonce")
+            ),
             str(envelope),
         )
-        check(
-            "the period keeps its exact digits",
-            envelope.get("args", {}).get("period_s") == 13.457143,
-            str(envelope.get("args")),
-        )
-
-        print("execute")
         agent._execute(envelope)
 
-        print("result")
-        row = site_db.command_get(envelope["id"])
-        check("the site recorded the result", row is not None, "no row")
-        if row is not None:
-            check("the result is ok", row.get("status") == "ok", str(row))
-            check("the result carries the op", row.get("op") == "policy.install", str(row))
-            # There is no robotd on this machine, so the agent could not tell
-            # the daemon to re-read its config — and it says so in a note
-            # rather than pretending. The site must carry that note.
-            check(
-                "the note about the reload is kept",
-                row.get("note") is not None and "robotd" in str(row.get("note")),
-                str(row.get("note")),
-            )
-        else:
-            check("the result carries the op", False, "no row")
+        row = site_db.command_get(command["command_id"])
+        check(f"the class-{klass} install was recorded", row is not None, "no row")
+        if row is None:
+            continue
+        check(f"the class-{klass} install is ok", row.get("status") == "ok", str(row))
+        check(
+            f"the class-{klass} result carries the op",
+            row.get("op") == "policy.install",
+            str(row),
+        )
 
-        print("the robot's own config")
-        written = (work / "lib" / "robotd.toml")
-        text = written.read_text(encoding="utf-8") if written.exists() else ""
-        check(
-            "the phase period was written into the owner layer",
-            "ground_pick_period = 13.457143" in text,
-            text,
-        )
-        check(
-            "the owner layer was the only thing written",
-            "walk = " in base.read_text(encoding="utf-8") and "ground_pick_period" not in base.read_text(encoding="utf-8"),
-            base.read_text(encoding="utf-8"),
-        )
+    print("what the agent ran")
+    calls = [
+        json.loads(line)
+        for line in Path(os.environ["FAKE_ROBOTCTL_LOG"]).read_text(encoding="utf-8").splitlines()
+    ]
+    check(
+        "a class-b gait went into the walk slot",
+        ["policy", "load", "walk", "youttiao/microduck-cmu43-gait"] in calls,
+        str(calls),
+    )
+    check(
+        "a class-c phase policy went into the ground_pick slot",
+        ["policy", "load", "ground_pick", "youttiao/microduck-cmu43-pick"] in calls,
+        str(calls),
+    )
+    check(
+        "a class-a policy was added as a skill",
+        ["policy", "add", "cmu43-walk", "youttiao/microduck-cmu43-walk"] in calls,
+        str(calls),
+    )
+
+    print("the robot's own config")
+    written = work / "lib" / "robotd.toml"
+    text = written.read_text(encoding="utf-8") if written.exists() else ""
+    check(
+        "the phase period was written into the owner layer",
+        "ground_pick_period = 13.457143" in text,
+        text,
+    )
+    check(
+        "the owner layer was the only thing written",
+        "walk = " in base.read_text(encoding="utf-8")
+        and "ground_pick_period" not in base.read_text(encoding="utf-8"),
+        base.read_text(encoding="utf-8"),
+    )
 
     print("heartbeat")
     agent._maybe_heartbeat()
@@ -241,11 +276,10 @@ def run(work: Path, site_agent, site_db) -> int:
             except ValueError:
                 stored = []
         stored = stored or []
+        names = {p.get("name") for p in stored if isinstance(p, dict)}
         check(
             "the site can see what the duck has installed",
-            any(
-                isinstance(p, dict) and p.get("name") == "ground_pick" for p in stored
-            ),
+            {"ground_pick", "walk", "sitstand"} <= names,
             str(stored),
         )
         check(

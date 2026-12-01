@@ -95,6 +95,10 @@ DAEMON_OWNED_SKILLS = ("ground_pick", "sit_toggle")
 #: to prevent.
 CLASS_SLOT = {"b": None, "c": "ground_pick", "s": "sitstand"}
 
+#: Where a gait goes when the site does not say. The site's own fallback is
+#: the same word, and it is the slot the walking policy lives in.
+DEFAULT_GAIT_SLOT = "walk"
+
 
 class BadRequest(ValueError):
     """The operation was not understood, or an argument failed validation."""
@@ -179,7 +183,16 @@ def _install(args: dict) -> list[str]:
     if klass in CLASS_SLOT:
         slot = CLASS_SLOT[klass]
         if klass == "b":
-            slot = _slot(args)
+            # A gait can live in several slots. The site knows which one —
+            # its plan carries it — but it does not always send it, so the
+            # fallback is the site's own: ``walk``, the slot every other slot
+            # falls back to, and the one upstream's documentation uses for a
+            # gait. Refusing here instead would refuse every gait install
+            # from a site that leaves the slot out.
+            if "slot" in args:
+                slot = _slot(args)
+            else:
+                slot = DEFAULT_GAIT_SLOT
         elif "slot" in args:
             # A class c or s policy has exactly one slot it can go in. The
             # site may say so — it computes the slot from the class and

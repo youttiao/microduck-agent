@@ -17,8 +17,18 @@ set -eu
 
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 PLATFORM="${MD_PLATFORM:-$(cd "$HERE/.." && pwd)/microduck-platform}"
-PORT="${MD_E2E_PORT:-8791}"
 WORK="$(mktemp -d)"
+
+# A port nobody is using, so the script can be run twice in a row without
+# tripping over the last run's server.
+PORT="${MD_E2E_PORT:-$(python3 - <<'PY'
+import socket
+s = socket.socket()
+s.bind(("127.0.0.1", 0))
+print(s.getsockname()[1])
+s.close()
+PY
+)}"
 
 cleanup() {
 	if [ -n "${SERVER_PID:-}" ]; then

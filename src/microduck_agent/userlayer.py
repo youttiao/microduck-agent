@@ -244,19 +244,49 @@ def base_value(base_text: str, key: str) -> tuple[bool, Any]:
 
 
 def format_value(kind: str, value: Any) -> str:
-    """The TOML text for a value, in the shape upstream's editor writes."""
+    """The TOML text for a value, in the shape upstream's editor writes.
+
+    A float may arrive as **text**, and when it does the text is what gets
+    written — character for character. The number is checked first, so the
+    text is known to be a real number of seconds, but it is not re-rendered:
+    ``repr(float(x))`` is the shortest text that round-trips, which is the
+    same digits for most numbers and *not* the same digits for one with more
+    precision than a double holds.
+
+    That matters because the period is the number a phase policy was trained
+    at, and the project's own rule for it is *"copy it, do not change a
+    character"*. A value that survives the journey as text and is rewritten
+    from a float on the way is not copied.
+    """
     if kind == "bool":
         if not isinstance(value, bool):
             raise ConfigError(f"expected a boolean, got {value!r}")
         return "true" if value else "false"
     if kind == "float":
+        if isinstance(value, str):
+            text = value.strip()
+            number = _finite(text)
+            if number is None:
+                raise ConfigError(f"expected a number, got {value!r}")
+            return text
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             raise ConfigError(f"expected a number, got {value!r}")
-        number = float(value)
-        if number != number or number in (float("inf"), float("-inf")):
+        number = _finite(value)
+        if number is None:
             raise ConfigError("a period has to be a real number of seconds")
         return repr(number)
     raise ConfigError(f"unknown kind {kind!r}")
+
+
+def _finite(value: Any) -> float | None:
+    """The number `value` is, or None if it is not a finite one."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if number != number or number in (float("inf"), float("-inf")):
+        return None
+    return number
 
 
 def set_key_text(text: str, key: str, value: Any) -> str:
@@ -444,15 +474,24 @@ class ConfigWriter:
         if key not in WRITABLE:
             raise ConfigError(f"{key} is not a key this agent will write")
         kind = WRITABLE[key]
+        # The text a number arrived as is kept, so it can be written back
+        # unchanged. The number is what the range is checked against; the
+        # text is what goes into the file.
+        written = value
         if kind == "float":
-            wanted = float(value)
+            wanted = _finite(value)
+            if wanted is None:
+                raise ConfigError(f"{key} must be a number of seconds, got {value!r}")
             if not MIN_PERIOD_S <= wanted <= MAX_PERIOD_S:
                 raise ConfigError(
                     f"{key} must be between {MIN_PERIOD_S} and {MAX_PERIOD_S} seconds, "
                     f"got {wanted}"
                 )
+            if isinstance(value, str):
+                written = value.strip()
         else:
             wanted = bool(value)
+            written = wanted
 
         base, user = self.read_texts()
         found, previous = effective_value(base, user, key)
@@ -463,7 +502,7 @@ class ConfigWriter:
         change.changed = True
         change.previous_text = user
         try:
-            new_user = set_key_text(user, key, wanted)
+            new_user = set_key_text(user, key, written)
         except ConfigError as exc:
             change.error = str(exc)
             return change

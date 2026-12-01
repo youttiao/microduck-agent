@@ -297,7 +297,8 @@ class Agent:
                 )
 
         if str(args.get("class")) == "c":
-            wanted = robotconfig.as_float(args.get("period_s"))
+            raw_period = args.get("period_s")
+            wanted = robotconfig.as_float(raw_period)
             if wanted is None:
                 return (
                     "a class-c policy needs its period_s, because the daemon discards the "
@@ -305,7 +306,13 @@ class Agent:
                 )
             actual = robotconfig.ground_pick_period(config)
             if actual is None or abs(actual - wanted) > 0.0005:
-                problem = self._ensure_config("policy.ground_pick_period", wanted)
+                # The TEXT the number arrived as is what gets written, so the
+                # period a phase policy was trained at is copied into the
+                # robot's config and not re-rendered from a float on the way.
+                problem = self._ensure_config(
+                    "policy.ground_pick_period",
+                    raw_period if isinstance(raw_period, str) else wanted,
+                )
                 if problem:
                     return problem
         return None

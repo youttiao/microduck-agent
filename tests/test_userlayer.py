@@ -225,6 +225,35 @@ def test_the_base_layer_is_never_written(tmp_path):
     assert writer.base_path.read_text(encoding="utf-8") == before
 
 
+def test_a_period_that_arrives_as_text_is_written_as_it_arrived(tmp_path):
+    # The period is the number a phase policy was trained at, and the rule
+    # for it is "copy it, do not change a character". Re-rendering it from a
+    # float is not copying it: repr(float(x)) is the shortest text that
+    # round-trips, which is the same digits for most numbers and NOT the
+    # same digits for one with more precision than a double holds.
+    writer = make_writer(tmp_path)
+    change = writer.ensure("policy.ground_pick_period", "2.718281828459045235")
+    assert change.error is None
+    written = writer.user_path.read_text(encoding="utf-8")
+    assert "ground_pick_period = 2.718281828459045235" in written
+
+
+def test_a_period_that_arrives_as_text_is_still_range_checked(tmp_path):
+    writer = make_writer(tmp_path)
+    with pytest.raises(userlayer.ConfigError):
+        writer.ensure("policy.ground_pick_period", "0.001")
+    with pytest.raises(userlayer.ConfigError):
+        writer.ensure("policy.ground_pick_period", "not a number")
+    assert not writer.user_path.exists()
+
+
+def test_a_period_that_arrives_as_a_number_is_written_from_it(tmp_path):
+    writer = make_writer(tmp_path)
+    writer.ensure("policy.ground_pick_period", 13.457143)
+    written = writer.user_path.read_text(encoding="utf-8")
+    assert "ground_pick_period = 13.457143" in written
+
+
 def test_the_written_file_is_valid_toml(tmp_path):
     # The daemon parses this file with `deny_unknown_fields`. A file it
     # rejects is a robot that runs the wrong config and says it is degraded.

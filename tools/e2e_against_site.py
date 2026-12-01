@@ -65,6 +65,11 @@ ROBOT_ID = os.environ.get("MD_ROBOT_ID", "e2e-duck")
 INSTALLS = [
     ("a", {"name": "cmu43-walk", "repo": "youttiao/microduck-cmu43-walk", "class": "a"}),
     ("b", {"name": "cmu43-gait", "repo": "youttiao/microduck-cmu43-gait", "class": "b"}),
+    # A gait that says which slot it goes in. The website sends the slot a
+    # gait belongs to — "walk", "stand", a kick, a roll — and the agent has
+    # to honour it rather than put every gait in the walking slot.
+    ("b", {"name": "cmu43-stand", "repo": "youttiao/microduck-cmu43-stand", "class": "b",
+           "slot": "stand"}),
     (
         "c",
         {
@@ -240,6 +245,11 @@ def run(work: Path, site_agent, site_db) -> int:
     check(
         "a class-c phase policy went into the ground_pick slot",
         ["policy", "load", "ground_pick", "youttiao/microduck-cmu43-pick"] in calls,
+        str(calls),
+    )
+    check(
+        "a gait that named its slot went into that slot",
+        ["policy", "load", "stand", "youttiao/microduck-cmu43-stand"] in calls,
         str(calls),
     )
     check(

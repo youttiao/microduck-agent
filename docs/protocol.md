@@ -517,6 +517,14 @@ The site does not get to choose the values. `allow_community` is a constant;
 `ground_pick_period` comes from the policy's own manifest, and the agent
 range-checks it (0.5–60 s) before writing.
 
+`ground_pick_period` may arrive as a number or as **text**, and the agent
+writes whatever text it was given, character for character. That is the
+manifest's own digits: the project's rule for the period is *"copy it, do not
+change a character"*, and re-rendering it from a float is not copying it —
+`repr(float(x))` is the shortest text that round-trips, which is the same
+digits for most numbers and *not* the same digits for one with more precision
+than a double holds. The number is range-checked either way (0.5–60 s).
+
 ## The phase install, end to end
 
 A class-`c` install is the only one with a sequence in it, and the site

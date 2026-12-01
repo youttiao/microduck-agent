@@ -629,6 +629,36 @@ def test_an_install_is_refused_when_the_config_cannot_be_read(tmp_path):
     assert client.results[0]["status"] == "refused"
 
 
+def test_the_period_is_copied_into_the_config_as_it_arrived(tmp_path):
+    # The site's own rule for the period is "copy it, do not change a
+    # character". A number with more precision than a double holds would
+    # lose digits on the way through a float, and the duck would then run
+    # its phase at a slightly different rate than it was trained at.
+    agent, client, _ = make_agent(tmp_path, [])
+    agent._execute(
+        _command(
+            "policy.install",
+            {"class": "c", "repo": "o/n", "period_s": "2.718281828459045235"},
+        )
+    )
+    assert client.results[0]["status"] == "ok"
+    written = agent.config_writer.user_path.read_text(encoding="utf-8")
+    assert "ground_pick_period = 2.718281828459045235" in written
+
+
+def test_a_phase_policy_may_carry_its_period_as_a_number_too(tmp_path):
+    agent, client, _ = make_agent(tmp_path, [])
+    agent._execute(
+        _command(
+            "policy.install",
+            {"class": "c", "repo": "o/n", "period_s": 13.457143},
+        )
+    )
+    assert client.results[0]["status"] == "ok"
+    written = agent.config_writer.user_path.read_text(encoding="utf-8")
+    assert "ground_pick_period = 13.457143" in written
+
+
 def test_a_phase_policy_sets_the_period_it_was_trained_at(tmp_path):
     # The daemon discards the manifest's period_s and drives the phase at the
     # robot's own value. So the agent writes that value before installing —

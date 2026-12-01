@@ -1,0 +1,71 @@
+#!/usr/bin/env python3
+"""A stand-in for `robotctl`, so the agent can be exercised with no robot.
+
+It answers the commands the agent uses, from a table, and records every call
+so a test can assert what was run and in what order.
+
+Put it on PATH and the agent will use it instead of the real thing:
+
+    FAKE_ROBOTCTL_LOG=/tmp/calls.log PATH=/tmp/fakebin:$PATH ...
+
+Set `FAKE_ROBOTCTL_FAIL` to a substring; any command containing it exits 1.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+
+LOG = os.environ.get("FAKE_ROBOTCTL_LOG")
+
+#: argv[1:] -> (exit code, stdout, stderr)
+ANSWERS: dict[tuple[str, ...], tuple[int, str, str]] = {
+    ("health",): (0, "ok\nhealth: ok\n", ""),
+    ("health", "--json"): (0, '{"state":"ok","degraded":false}\n', ""),
+    ("version",): (0, "robotd 0.19.2\n", ""),
+    ("policy", "list", "--json"): (
+        0,
+        json.dumps({"slots": {"walk": "pollen-robotics/microduck-policies"}, "skills": []}) + "\n",
+        "",
+    ),
+    ("policy", "search", "microduck"): (
+        0,
+        json.dumps([{"repo": "youttiao/microduck-cmu43-walk", "description": "a walk"}]) + "\n",
+        "",
+    ),
+    ("policy", "check", "--json"): (0, '{"ok": true}\n', ""),
+    ("configure", "--list", "--json"): (
+        0,
+        json.dumps([{"key": "policy.allow_community", "value": True, "default": False}]) + "\n",
+        "",
+    ),
+}
+
+
+def main() -> int:
+    argv = sys.argv[1:]
+    if LOG:
+        with open(LOG, "a", encoding="utf-8") as handle:
+            handle.write(json.dumps(argv) + "\n")
+
+    fail = os.environ.get("FAKE_ROBOTCTL_FAIL")
+    if fail and fail in " ".join(argv):
+        print(f"fake: refusing {argv!r}", file=sys.stderr)
+        return 1
+
+    answer = ANSWERS.get(tuple(argv))
+    if answer is None:
+        # Anything the agent invents that this fake does not know: succeed
+        # quietly, like a real robotctl would for a valid command.
+        answer = (0, "", "")
+    code, out, err = answer
+    if out:
+        sys.stdout.write(out)
+    if err:
+        sys.stderr.write(err)
+    return code
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

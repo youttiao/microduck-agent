@@ -1,0 +1,57 @@
+[Unit]
+Description=MicroDuck policy agent — lets the policy website manage this robot
+Documentation=https://microduck.20231114.xyz/agent
+After=network-online.target robotd.service updaterd.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=microduck-agent
+Group=microduck-agent
+# The daemon's sockets are mode 0660 root:robot, so the agent joins that group
+# and can open them. It needs no capabilities: connecting to a unix socket is
+# not a privileged operation.
+SupplementaryGroups=robot
+WorkingDirectory=/opt/microduck-agent
+ExecStart=/usr/bin/python3 -m microduck_agent run
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=MICRODUCK_AGENT_CONFIG_DIR=/etc/microduck-agent
+Environment=MICRODUCK_AGENT_STATE_DIR=/var/lib/microduck-agent
+Environment=MICRODUCK_AGENT_RUN_DIR=/run/microduck-agent
+Restart=always
+RestartSec=5
+
+# Hardening. `ProtectSystem=full` rather than `strict`: the agent has to
+# connect to the daemon's unix socket under /run, and `strict` makes the whole
+# filesystem read-only except /dev, /proc and /sys — which blocks that.
+# `strict` would also be the wrong trade here: the agent's own state directory
+# is the only thing it writes, and it is listed below.
+NoNewPrivileges=true
+ProtectSystem=full
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+# AF_UNIX for the daemon's sockets, AF_INET/AF_INET6 for the website.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+ReadWritePaths=/var/lib/microduck-agent /run/microduck-agent
+RuntimeDirectory=microduck-agent
+RuntimeDirectoryMode=0750
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

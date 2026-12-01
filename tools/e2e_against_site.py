@@ -110,6 +110,13 @@ def run(work: Path, site_agent, site_db) -> int:
     site_db.robot_put(ROBOT_ID, site_agent.token_hash(token), name="e2e-duck")
 
     # ── a command waiting for it ───────────────────────────────────────────
+    # The args here are **the shape the site actually sends**, not a shape we
+    # invented: `owner_install` builds a class-c install as
+    #   {name, repo, class, period_s, slot}
+    # with the slot computed from the class. An earlier version of this test
+    # left the slot out — and then it passed while the production shape was
+    # broken (the agent used to refuse a class-c install for carrying a slot
+    # at all, so every class-c install was refused).
     command = site_agent.queue_command(
         ROBOT_ID,
         "policy.install",
@@ -121,6 +128,9 @@ def run(work: Path, site_agent, site_db) -> int:
             # name — so this one is carried and ignored.
             "name": "cmu43-pick",
             "period_s": 13.457143,
+            # The site's own `owner_install` sends this. It is the right slot
+            # for a class-c policy, so the agent must accept it.
+            "slot": "ground_pick",
         },
     )
     site_db.command_insert(command)

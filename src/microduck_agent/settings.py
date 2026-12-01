@@ -62,6 +62,17 @@ class Settings:
     rate_read_per_min: int = 60
     rate_prepare_per_min: int = 10
     rate_actuate_per_min: int = 6
+    #: Whether the agent may write to the robot's user config layer.
+    #:
+    #: The agent writes at most two keys — `policy.allow_community` and
+    #: `policy.ground_pick_period` — and only when a policy needs them, and
+    #: only into `/var/lib/robot/robotd.toml`, which is the file upstream
+    #: intends the owner to write. The base config is never touched.
+    #:
+    #: Turn it off and the agent refuses those installs with the owner's
+    #: manual step instead, which is the same thing the site's own install
+    #: script does.
+    allow_config_writes: bool = True
 
     @property
     def api_root(self) -> str:
@@ -105,6 +116,7 @@ def load_settings(path: Path | None = None) -> Settings:
         "rate_read_per_min",
         "rate_prepare_per_min",
         "rate_actuate_per_min",
+        "allow_config_writes",
     }
     unknown = set(raw) - known
     if unknown:
@@ -122,6 +134,7 @@ def load_settings(path: Path | None = None) -> Settings:
         rate_read_per_min=int(raw.get("rate_read_per_min", 60)),
         rate_prepare_per_min=int(raw.get("rate_prepare_per_min", 10)),
         rate_actuate_per_min=int(raw.get("rate_actuate_per_min", 6)),
+        allow_config_writes=bool(raw.get("allow_config_writes", True)),
     )
 
 
@@ -132,6 +145,7 @@ def write_settings(
     token: str,
     robot_id: str,
     robot_name: str | None = None,
+    allow_config_writes: bool = True,
 ) -> None:
     """Write the config, with the token's file mode tight."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -142,6 +156,7 @@ def write_settings(
                 "token": token,
                 "robot_id": robot_id,
                 "robot_name": robot_name or robot_id,
+                "allow_config_writes": allow_config_writes,
             },
             indent=2,
         )

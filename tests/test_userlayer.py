@@ -1,0 +1,241 @@
+"""The robot's user config layer: the one file the agent may write.
+
+Every test here is about the same thing. The agent changes ONE key in the
+robot's owner layer, and nothing else in that file — not the owner's own
+settings, not the skills, not the comments, and above all not the base layer,
+which is the image's file and whose failure mode is a daemon that will not
+start.
+"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from microduck_agent import userlayer  # noqa: E402
+
+
+def make_writer(tmp_path: Path) -> userlayer.ConfigWriter:
+    return userlayer.ConfigWriter(
+        base_path=tmp_path / "etc" / "robotd.toml",
+        user_path=tmp_path / "lib" / "robotd.toml",
+        lock_path=tmp_path / "lib" / "robotd.toml.lock",
+    )
+
+
+# ── editing ──────────────────────────────────────────────────────────────────
+
+
+def test_a_key_is_added_to_the_section_that_is_already_there():
+    text = "[policy]\nwalk = \"official\"\n\n[control]\nhz = 50\n"
+    out = userlayer.set_key_text(text, "policy.ground_pick_period", 13.457143)
+    assert "ground_pick_period = 13.457143" in out
+    assert "walk = \"official\"" in out
+    assert "hz = 50" in out
+
+
+def test_a_key_is_replaced_where_it_stands():
+    text = "[policy]\n# the phase rate\nground_pick_period = 4.0\nwalk = \"x\"\n"
+    out = userlayer.set_key_text(text, "policy.ground_pick_period", 13.457143)
+    assert "ground_pick_period = 13.457143" in out
+    assert "4.0" not in out
+    assert "# the phase rate" in out
+    assert "walk = \"x\"" in out
+
+
+def test_a_section_that_is_not_there_is_created():
+    text = "[control]\nhz = 50\n"
+    out = userlayer.set_key_text(text, "policy.allow_community", True)
+    assert "[policy]" in out
+    assert "allow_community = true" in out
+    assert "hz = 50" in out
+
+
+def test_a_key_never_lands_inside_an_array_of_tables():
+    # After `[[policy.skill]]` a bare key belongs to that skill, not to
+    # `[policy]`. A key filed under the wrong table is a setting that is
+    # there and does nothing.
+    text = "[[policy.skill]]\nname = \"bow\"\n"
+    out = userlayer.set_key_text(text, "policy.ground_pick_period", 13.457143)
+    lines = out.splitlines()
+    key_line = lines.index("ground_pick_period = 13.457143")
+    section_line = lines.index("[policy]")
+    skill_line = lines.index("[[policy.skill]]")
+    assert section_line < key_line < skill_line
+
+
+def test_a_section_is_created_before_the_array_that_would_own_it():
+    text = "[[policy.skill]]\nname = \"bow\"\n"
+    out = userlayer.set_key_text(text, "policy.allow_community", True)
+    # `[policy]` after `[[policy.skill]]` is not TOML: the array already
+    # defined the table.
+    assert out.index("[policy]") < out.index("[[policy.skill]]")
+
+
+def test_the_owners_own_settings_survive():
+    text = (
+        "# Settings changed on this robot.\n"
+        "[bus]\n"
+        "impact_guard = true\n"
+        "impact_guard_brake_ms = 50\n"
+        "\n"
+        "[[policy.skill]]\n"
+        'name = "polite-bow"\n'
+        "duration_s = 1.2\n"
+    )
+    out = userlayer.set_key_text(text, "policy.allow_community", True)
+    for line in (
+        "# Settings changed on this robot.",
+        "impact_guard = true",
+        "impact_guard_brake_ms = 50",
+        "[[policy.skill]]",
+        'name = "polite-bow"',
+        "duration_s = 1.2",
+    ):
+        assert line in out
+
+
+# ── reading ──────────────────────────────────────────────────────────────────
+
+
+def test_the_user_layer_wins_over_the_base():
+    base = "[policy]\nallow_community = false\n"
+    user = "[policy]\nallow_community = true\n"
+    found, value = userlayer.effective_value(base, user, "policy.allow_community")
+    assert found is True
+    assert value is True
+
+
+def test_the_base_is_used_when_the_user_layer_says_nothing():
+    base = "[policy]\nground_pick_period = 4.0\n"
+    found, value = userlayer.effective_value(base, "", "policy.ground_pick_period")
+    assert found is True
+    assert value == 4.0
+
+
+def test_a_key_that_is_nowhere_is_not_found():
+    # Not the same as "it is unset": for a phase policy, unset means the
+    # robot will drive the phase at the OFFICIAL ground pick's rate.
+    found, value = userlayer.effective_value("", "", "policy.ground_pick_period")
+    assert found is False
+    assert value is None
+
+
+def test_a_key_inside_a_skill_is_not_the_policy_key():
+    base = ""
+    user = "[[policy.skill]]\nground_pick_period = 4.0\n"
+    found, _ = userlayer.effective_value(base, user, "policy.ground_pick_period")
+    assert found is False
+
+
+def test_a_table_replaced_by_a_plain_value_takes_the_base_with_it():
+    # Upstream's merge: a value in the user layer replaces the base's whole
+    # table. So the base's policy keys are gone with it.
+    base = "[policy]\nallow_community = true\n"
+    user = "policy = \"nonsense\"\n"
+    found, _ = userlayer.effective_value(base, user, "policy.allow_community")
+    assert found is False
+
+
+# ── writing ──────────────────────────────────────────────────────────────────
+
+
+def test_ensure_writes_the_key_and_leaves_everything_else(tmp_path):
+    writer = make_writer(tmp_path)
+    writer.user_path.parent.mkdir(parents=True, exist_ok=True)
+    writer.user_path.write_text("[bus]\nimpact_guard = true\n", encoding="utf-8")
+
+    change = writer.ensure("policy.ground_pick_period", 13.457143)
+    assert change.error is None
+    assert change.changed is True
+    text = writer.user_path.read_text(encoding="utf-8")
+    assert "ground_pick_period = 13.457143" in text
+    assert "impact_guard = true" in text
+
+
+def test_ensure_leaves_the_file_alone_when_the_value_already_matches(tmp_path):
+    writer = make_writer(tmp_path)
+    writer.ensure("policy.allow_community", True)
+    before = writer.user_path.read_text(encoding="utf-8")
+
+    change = writer.ensure("policy.allow_community", True)
+    assert change.changed is False
+    assert change.wrote is False
+    assert writer.user_path.read_text(encoding="utf-8") == before
+
+
+def test_ensure_refuses_a_key_it_does_not_own(tmp_path):
+    writer = make_writer(tmp_path)
+    with pytest.raises(userlayer.ConfigError):
+        writer.ensure("policy.mode", "roller")
+    with pytest.raises(userlayer.ConfigError):
+        writer.ensure("safety.fall_gravity_z", 9.0)
+    assert not writer.user_path.exists()
+
+
+def test_ensure_refuses_a_period_that_is_not_a_number_of_seconds(tmp_path):
+    writer = make_writer(tmp_path)
+    with pytest.raises(userlayer.ConfigError):
+        writer.ensure("policy.ground_pick_period", 0.001)
+    with pytest.raises(userlayer.ConfigError):
+        writer.ensure("policy.ground_pick_period", 3600.0)
+    assert not writer.user_path.exists()
+
+
+def test_the_write_leaves_no_debris_behind(tmp_path):
+    writer = make_writer(tmp_path)
+    writer.ensure("policy.allow_community", True)
+    leftovers = [p.name for p in writer.user_path.parent.iterdir() if p.name != writer.user_path.name]
+    assert leftovers == ["robotd.toml.lock"], leftovers
+
+
+def test_the_write_takes_the_lock_upstream_takes(tmp_path):
+    # Four processes share this file — robotctl configure, robotctl policy,
+    # robotctl pad and robotd. Upstream's editor takes a sidecar lock; so
+    # does this.
+    writer = make_writer(tmp_path)
+    writer.ensure("policy.allow_community", True)
+    assert writer.lock_path.exists()
+
+
+def test_restore_puts_the_file_back(tmp_path):
+    writer = make_writer(tmp_path)
+    writer.user_path.parent.mkdir(parents=True, exist_ok=True)
+    original = "[bus]\nimpact_guard = true\n"
+    writer.user_path.write_text(original, encoding="utf-8")
+
+    writer.ensure("policy.allow_community", True)
+    assert writer.user_path.read_text(encoding="utf-8") != original
+
+    assert writer.restore(original) is True
+    assert writer.user_path.read_text(encoding="utf-8") == original
+
+
+def test_the_base_layer_is_never_written(tmp_path):
+    writer = make_writer(tmp_path)
+    writer.base_path.parent.mkdir(parents=True, exist_ok=True)
+    writer.base_path.write_text("[policy]\nwalk = \"x\"\n", encoding="utf-8")
+    before = writer.base_path.read_text(encoding="utf-8")
+
+    writer.ensure("policy.allow_community", True)
+    assert writer.base_path.read_text(encoding="utf-8") == before
+
+
+def test_the_written_file_is_valid_toml(tmp_path):
+    # The daemon parses this file with `deny_unknown_fields`. A file it
+    # rejects is a robot that runs the wrong config and says it is degraded.
+    import tomllib
+
+    writer = make_writer(tmp_path)
+    writer.user_path.parent.mkdir(parents=True, exist_ok=True)
+    writer.user_path.write_text(
+        "[[policy.skill]]\nname = \"bow\"\n", encoding="utf-8"
+    )
+    writer.ensure("policy.ground_pick_period", 13.457143)
+    parsed = tomllib.loads(writer.user_path.read_text(encoding="utf-8"))
+    assert parsed["policy"]["ground_pick_period"] == 13.457143
+    assert parsed["policy"]["skill"][0]["name"] == "bow"

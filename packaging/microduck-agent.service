@@ -6,12 +6,26 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-User=microduck-agent
-Group=microduck-agent
-# The daemon's sockets are mode 0660 root:robot, so the agent joins that group
-# and can open them. It needs no capabilities: connecting to a unix socket is
-# not a privileged operation.
-SupplementaryGroups=robot
+# Root, and the `robot` group — upstream's own profile for a daemon that has
+# to talk to the other daemons and write a file they own. `robotd`,
+# `configd` and `updaterd` all run exactly this way.
+#
+# Root is not a choice this unit could make differently:
+#
+#   * `robotctl policy add` probes `/etc/robot/robotd.toml.new` for
+#     writability, so it needs root, and class-a policies are added that way;
+#   * fetching a policy from the Hub is `policy.fetch`, a MUTATING `updaterd`
+#     call, and `updaterd` gates mutating calls by SO_PEERCRED against
+#     `allow_uids`/`allow_gids` — which the shipped `updater.toml` leaves
+#     empty, so only uid 0 may fetch;
+#   * the agent writes the robot's owner config layer, and that file is
+#     root-owned.
+#
+# `CapabilityBoundingSet=` is empty and it still works: the agent's writes are
+# to files it owns as uid 0, which the owner bits of the file allow without
+# any capability. `configd.service` does the same.
+User=root
+Group=robot
 WorkingDirectory=/opt/microduck-agent
 ExecStart=/usr/bin/python3 -m microduck_agent run
 Environment=PYTHONUNBUFFERED=1
@@ -22,33 +36,32 @@ Environment=MICRODUCK_AGENT_RUN_DIR=/run/microduck-agent
 Restart=always
 RestartSec=5
 
-# Hardening. `ProtectSystem=full` rather than `strict`: the agent has to
-# connect to the daemon's unix socket under /run, and `strict` makes the whole
-# filesystem read-only except /dev, /proc and /sys — which blocks that.
-# `strict` would also be the wrong trade here: the agent's own state directory
-# is the only thing it writes, and it is listed below.
-NoNewPrivileges=true
-ProtectSystem=full
-ProtectHome=true
-PrivateTmp=true
-PrivateDevices=true
-ProtectKernelTunables=true
-ProtectKernelModules=true
-ProtectControlGroups=true
-ProtectClock=true
-ProtectHostname=true
-RestrictNamespaces=true
-RestrictRealtime=true
-RestrictSUIDSGID=true
-LockPersonality=true
-MemoryDenyWriteExecute=true
+# Hardening, copied from upstream's `configd.service` — the narrow-root
+# profile — with the two paths this agent actually writes added.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+# /var/lib/robot is the robot's OWNER config layer, and the only path outside
+# the agent's own state directory it writes. The base layer,
+# /etc/robot/robotd.toml, stays read-only: a bad value there stops the
+# daemon and systemd crash-loops the robot.
+#
+# /run is writable because the daemon's socket lives there. `configd.service`
+# grants the same thing for the same reason.
+ReadWritePaths=/var/lib/microduck-agent /var/lib/robot /run
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
 CapabilityBoundingSet=
-AmbientCapabilities=
 # AF_UNIX for the daemon's sockets, AF_INET/AF_INET6 for the website.
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
-SystemCallArchitectures=native
-SystemCallFilter=@system-service
-ReadWritePaths=/var/lib/microduck-agent /run/microduck-agent
+StateDirectory=microduck-agent
 RuntimeDirectory=microduck-agent
 RuntimeDirectoryMode=0750
 UMask=0077

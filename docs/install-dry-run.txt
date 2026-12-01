@@ -1,0 +1,65 @@
+MicroDuck policy agent 1.0.0
+    (dry run) this would need to run as root
+
+  → checking what this robot has
+    python3 3.14
+    (dry run) would need robotctl — not found on this machine
+    (dry run) would need the 'robot' group — not found on this machine
+
+  → downloading microduck-agent-1.0.0.tar.gz
+    (dry run) would fetch https://microduck.20231114.xyz/agent/microduck-agent-1.0.0.tar.gz
+    (dry run) would fetch https://microduck.20231114.xyz/agent/microduck-agent-1.0.0.tar.gz.sha256 and check the two against
+               each other, and refuse to install anything that does not match
+
+  → unpacking into /opt/microduck-agent
+    (dry run) mkdir -p /opt/microduck-agent
+    (dry run) tar -xzf /var/folders/7z/8btzpkkn7dd4gctj6t7s6wyc0000gn/T/tmp.bEb0V5U1Ez/microduck-agent-1.0.0.tar.gz -C /opt/microduck-agent
+
+  → creating the state and config directories
+    (dry run) mkdir -p /var/lib/microduck-agent /etc/microduck-agent
+    (dry run) chown root:robot /var/lib/microduck-agent
+    (dry run) chmod 750 /var/lib/microduck-agent
+    (dry run) chown root:robot /etc/microduck-agent
+    (dry run) chmod 750 /etc/microduck-agent
+
+  → installing the systemd unit
+    (dry run) cp /opt/microduck-agent/packaging/microduck-agent.service /etc/systemd/system/microduck-agent.service
+    (dry run) systemctl daemon-reload
+    (dry run) systemctl enable microduck-agent.service
+
+  → starting the service
+    (dry run) systemctl restart microduck-agent.service
+
+  The agent is installed. It has nothing to talk to yet — it needs the token
+  the website gave you.
+
+  1. On the website, open your duck and copy its token.
+
+  2. On THIS robot:
+
+       sudo microduck-agent configure \
+         --server-url https://microduck.20231114.xyz \
+         --token <the-token> \
+         --robot-id <the-id> \
+         --robot-name "<a name>"
+
+  3. Check everything is in place:
+
+       sudo microduck-agent doctor
+
+  The doctor will tell you if the robot still refuses community policies. It
+  may well: the daemon trusts only the `pollen-robotics` org by default, and
+  every policy we publish is somebody else's repo.
+
+  The agent can turn that on itself — it writes one key, policy.allow_community,
+  into the robot's OWNER layer (/var/lib/robot/robotd.toml) and checks that
+  the daemon took it. If you would rather do it by hand, either pass
+  `--no-allow-config-writes` to `configure`, or:
+
+       sudo microduck-agent config --key policy.allow_community --value true
+
+  Either way, `robotctl configure` also works — it is a terminal UI, so it
+  needs a terminal.
+
+  Nothing on this robot is listening on a new port. The agent dials out to the
+  website; the website cannot reach in.

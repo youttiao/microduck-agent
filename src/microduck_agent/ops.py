@@ -216,7 +216,11 @@ OPS: dict[str, Op] = {
             summary="Install a policy: as a one-shot skill, or into its slot.",
             build=_install,
             needs_root=True,
-            args=("class", "repo", "name", "slot"),
+            # `period_s` is the phase policy's period, taken from its manifest.
+            # The daemon discards the manifest's copy, so it is the number the
+            # ROBOT has to be configured with — which is why the agent checks
+            # the robot's own value against it before installing.
+            args=("class", "repo", "name", "slot", "period_s"),
         ),
         Op(
             name="policy.remove",

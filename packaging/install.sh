@@ -7,19 +7,20 @@
 #   * checks that python3 and robotctl are there;
 #   * downloads the agent, checks it against a published SHA256, and unpacks it
 #     into /opt/microduck-agent;
-#   * creates an unprivileged `microduck-agent` user and puts it in the `robot`
-#     group, so it can open the daemon's socket;
 #   * installs a systemd unit and starts it.
 #
 # What this does NOT do — and will not, under any flag:
 #   * it does not touch /etc/robot/robotd.toml. That file is the daemon's base
 #     layer; a bad value in it makes the daemon exit and systemd crash-loop it.
-#   * it does not write /var/lib/robot/robotd.toml either. The one config the
-#     agent needs (policy.allow_community) is turned on by the owner, by hand,
-#     with `sudo robotctl configure`, which is a terminal UI with no
-#     non-interactive setter. The agent checks it and tells you if it is off.
 #   * it does not arm anything, and it does not open a port. The agent dials
 #     out to the website; nothing on the robot listens.
+#
+# About /var/lib/robot/robotd.toml, the OWNER layer:
+#   The agent may write two keys to it — policy.allow_community and
+#   policy.ground_pick_period — and only when a policy needs them. The
+#   install itself writes nothing there. If you would rather it never did,
+#   configure it with `--no-allow-config-writes` and the agent will print the
+#   step for you to do by hand instead.
 #
 # Flags:
 #   --dry-run        print every step, change nothing
@@ -36,7 +37,6 @@ SITE="${SITE:-https://microduck.20231114.xyz}"
 PREFIX="${PREFIX:-/opt/microduck-agent}"
 VERSION="${VERSION:-1.0.0}"
 UNIT_NAME="microduck-agent"
-SERVICE_USER="microduck-agent"
 ROBOT_GROUP="robot"
 STATE_DIR="/var/lib/microduck-agent"
 CONFIG_DIR="/etc/microduck-agent"
@@ -57,7 +57,11 @@ die() { printf '\nerror: %s\n' "$*" >&2; exit 1; }
 
 need_root() {
 	if [ "$(id -u)" -ne 0 ]; then
-		die "this has to run as root: it installs a systemd unit and a user."
+		if [ "$DRY_RUN" -eq 1 ]; then
+			log "    (dry run) this would need to run as root"
+			return 0
+		fi
+		die "this has to run as root: it installs a systemd unit."
 	fi
 }
 
@@ -94,28 +98,42 @@ if [ "$UNINSTALL" -eq 1 ]; then
 	exit 0
 fi
 
-need_root
-
 # ── checks ───────────────────────────────────────────────────────────────────
 
 log "MicroDuck policy agent $VERSION"
 
+need_root
 step "checking what this robot has"
 if ! command -v python3 >/dev/null 2>&1; then
-	die "no python3 on this robot. The agent needs it (3.8 or newer); nothing else is required."
+	if [ "$DRY_RUN" -eq 1 ]; then
+		log "    (dry run) would need python3 — not found on this machine"
+	else
+		die "no python3 on this robot. The agent needs it (3.8 or newer); nothing else is required."
+	fi
+else
+	PY_VERSION="$(python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])')"
+	log "    python3 $PY_VERSION"
 fi
-PY_VERSION="$(python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])')"
-log "    python3 $PY_VERSION"
 
 if ! command -v robotctl >/dev/null 2>&1 && [ ! -x /opt/robot/daemon/current/bin/robotctl ]; then
-	die "no robotctl on this robot. Is the daemon release installed?"
+	if [ "$DRY_RUN" -eq 1 ]; then
+		log "    (dry run) would need robotctl — not found on this machine"
+	else
+		die "no robotctl on this robot. Is the daemon release installed?"
+	fi
+else
+	log "    robotctl: $(command -v robotctl || echo /opt/robot/daemon/current/bin/robotctl)"
 fi
-log "    robotctl: $(command -v robotctl || echo /opt/robot/daemon/current/bin/robotctl)"
 
 if ! getent group "$ROBOT_GROUP" >/dev/null 2>&1; then
-	die "no '$ROBOT_GROUP' group on this robot. The agent needs it to open the daemon's socket."
+	if [ "$DRY_RUN" -eq 1 ]; then
+		log "    (dry run) would need the '$ROBOT_GROUP' group — not found on this machine"
+	else
+		die "no '$ROBOT_GROUP' group on this robot. The agent needs it to open the daemon's socket."
+	fi
+else
+	log "    group $ROBOT_GROUP: yes"
 fi
-log "    group $ROBOT_GROUP: yes"
 
 # ── download and verify ──────────────────────────────────────────────────────
 
@@ -125,25 +143,31 @@ TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
 step "downloading $TARBALL"
-if ! curl -fsSL "$BASE/$TARBALL" -o "$TMP/$TARBALL"; then
-	die "could not download $BASE/$TARBALL"
-fi
-if ! curl -fsSL "$BASE/$TARBALL.sha256" -o "$TMP/$TARBALL.sha256"; then
-	die "could not download the checksum for $TARBALL"
-fi
-log "    $(wc -c < "$TMP/$TARBALL") bytes"
-
-step "checking the checksum"
-if command -v sha256sum >/dev/null 2>&1; then
-	(cd "$TMP" && sha256sum -c "$TARBALL.sha256") || die "the download does not match its checksum."
-elif command -v shasum >/dev/null 2>&1; then
-	EXPECTED="$(awk '{print $1}' "$TMP/$TARBALL.sha256")"
-	ACTUAL="$(shasum -a 256 "$TMP/$TARBALL" | awk '{print $1}')"
-	[ "$EXPECTED" = "$ACTUAL" ] || die "the download does not match its checksum."
+if [ "$DRY_RUN" -eq 1 ]; then
+	log "    (dry run) would fetch $BASE/$TARBALL"
+	log "    (dry run) would fetch $BASE/$TARBALL.sha256 and check the two against"
+	log "               each other, and refuse to install anything that does not match"
 else
-	die "no sha256sum or shasum on this robot, so the download cannot be checked. Refusing to install it unverified."
+	if ! curl -fsSL "$BASE/$TARBALL" -o "$TMP/$TARBALL"; then
+		die "could not download $BASE/$TARBALL"
+	fi
+	if ! curl -fsSL "$BASE/$TARBALL.sha256" -o "$TMP/$TARBALL.sha256"; then
+		die "could not download the checksum for $TARBALL"
+	fi
+	log "    $(wc -c < "$TMP/$TARBALL") bytes"
+
+	step "checking the checksum"
+	if command -v sha256sum >/dev/null 2>&1; then
+		(cd "$TMP" && sha256sum -c "$TARBALL.sha256") || die "the download does not match its checksum."
+	elif command -v shasum >/dev/null 2>&1; then
+		EXPECTED="$(awk '{print $1}' "$TMP/$TARBALL.sha256")"
+		ACTUAL="$(shasum -a 256 "$TMP/$TARBALL" | awk '{print $1}')"
+		[ "$EXPECTED" = "$ACTUAL" ] || die "the download does not match its checksum."
+	else
+		die "no sha256sum or shasum on this robot, so the download cannot be checked. Refusing to install it unverified."
+	fi
+	log "    ok"
 fi
-log "    ok"
 
 # ── install ──────────────────────────────────────────────────────────────────
 
@@ -151,19 +175,16 @@ step "unpacking into $PREFIX"
 run mkdir -p "$PREFIX"
 run tar -xzf "$TMP/$TARBALL" -C "$PREFIX"
 
-step "creating the $SERVICE_USER user"
-if ! getent passwd "$SERVICE_USER" >/dev/null 2>&1; then
-	run useradd --system --home-dir "$PREFIX" --shell /usr/sbin/nologin "$SERVICE_USER"
-else
-	log "    already exists"
-fi
-log "    adding it to the $ROBOT_GROUP group so it can open the daemon's socket"
-run usermod -aG "$ROBOT_GROUP" "$SERVICE_USER"
-
 step "creating the state and config directories"
+# The service runs as root with the `robot` group, which is upstream's own
+# profile for a daemon that has to talk to the other daemons: `robotd`,
+# `configd` and `updaterd` all run as `User=root` `Group=robot`. The agent
+# cannot be an unprivileged user, because fetching a policy from the Hub is a
+# mutating call that only uid 0 may make.
 run mkdir -p "$STATE_DIR" "$CONFIG_DIR"
-run chown "$SERVICE_USER:$ROBOT_GROUP" "$STATE_DIR"
+run chown root:"$ROBOT_GROUP" "$STATE_DIR"
 run chmod 750 "$STATE_DIR"
+run chown root:"$ROBOT_GROUP" "$CONFIG_DIR"
 run chmod 750 "$CONFIG_DIR"
 
 step "installing the systemd unit"
@@ -197,11 +218,19 @@ cat <<'DONE'
 
        sudo microduck-agent doctor
 
-  The doctor will tell you if the robot still refuses community policies. If it
-  does, that is one step you do by hand, because `robotctl configure` is a
-  terminal UI with no scriptable setter:
+  The doctor will tell you if the robot still refuses community policies. It
+  may well: the daemon trusts only the `pollen-robotics` org by default, and
+  every policy we publish is somebody else's repo.
 
-       sudo robotctl configure        # [policy] allow_community = true
+  The agent can turn that on itself — it writes one key, policy.allow_community,
+  into the robot's OWNER layer (/var/lib/robot/robotd.toml) and checks that
+  the daemon took it. If you would rather do it by hand, either pass
+  `--no-allow-config-writes` to `configure`, or:
+
+       sudo microduck-agent config --key policy.allow_community --value true
+
+  Either way, `robotctl configure` also works — it is a terminal UI, so it
+  needs a terminal.
 
   Nothing on this robot is listening on a new port. The agent dials out to the
   website; the website cannot reach in.

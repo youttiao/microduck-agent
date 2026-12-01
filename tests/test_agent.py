@@ -27,6 +27,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fake_site import FakeClient  # noqa: E402
 
 from microduck_agent import executor as executor_module  # noqa: E402
+from microduck_agent import userlayer  # noqa: E402
 from microduck_agent.arming import Arming, NonceMemory  # noqa: E402
 from microduck_agent.ops import BadRequest, build_argv  # noqa: E402
 from microduck_agent.runner import Agent  # noqa: E402
@@ -48,12 +49,73 @@ def make_settings(**overrides) -> Settings:
     return Settings(**base)
 
 
-def make_agent(tmp_path: Path, script, *, run=None, clock=None) -> tuple[Agent, FakeClient, list]:
-    settings = make_settings()
+def make_writer(tmp_path: Path) -> userlayer.ConfigWriter:
+    """A writer over files in the test's own directory.
+
+    The agent writes the robot's user config layer, and on a real robot that
+    is `/var/lib/robot/robotd.toml`. A test that wrote there would be a test
+    that changes the machine it runs on.
+    """
+    return userlayer.ConfigWriter(
+        base_path=tmp_path / "base" / "robotd.toml",
+        user_path=tmp_path / "user" / "robotd.toml",
+        lock_path=tmp_path / "user" / "robotd.toml.lock",
+    )
+
+
+def listing_of(writer: userlayer.ConfigWriter) -> dict:
+    """What `robotctl configure --list --json` would say about these files.
+
+    Upstream lists only the keys that **diverge**: present in the owner layer
+    and different from the base's value (or from the built-in default, where
+    the base does not set one). A key that agrees with the base is not in the
+    listing at all, which is why the agent has to consult the base itself
+    before calling a missing key a failure.
+    """
+    listing = {}
+    for key in userlayer.WRITABLE:
+        found, value = writer.user_of(key)
+        if not found:
+            continue
+        base_found, base_value = writer.base_of(key)
+        default = base_value if base_found else userlayer.DEFAULTS.get(key)
+        if value != default:
+            listing[key] = value
+    return listing
+
+
+def make_agent(
+    tmp_path: Path,
+    script,
+    *,
+    run=None,
+    clock=None,
+    config=None,
+    allow_config_writes=True,
+    ipc_reload=None,
+    writer=None,
+) -> tuple[Agent, FakeClient, list]:
+    settings = make_settings(allow_config_writes=allow_config_writes)
     client = FakeClient(script)
     arming = Arming(tmp_path / "arming.json")
     nonces = NonceMemory(tmp_path / "state.json")
     events: list = []
+    writer = writer or make_writer(tmp_path)
+    if config is None:
+        config = {
+            "policy.allow_community": True,
+            "policy.ground_pick_period": 13.457143,
+        }
+    for key, value in config.items():
+        writer.ensure(key, value)
+
+    reloaded: list = []
+
+    def _reload():
+        reloaded.append(True)
+        if ipc_reload is not None:
+            return ipc_reload()
+
     agent = Agent(
         settings,
         client,
@@ -61,8 +123,12 @@ def make_agent(tmp_path: Path, script, *, run=None, clock=None) -> tuple[Agent, 
         nonces,
         audit=events.append,
         run=run or _fake_run,
+        config_reader=lambda: listing_of(writer),
+        config_writer=writer,
+        ipc_reload=_reload,
         clock=clock or (lambda: time.time()),
     )
+    agent.reloaded = reloaded  # type: ignore[attr-defined]
     return agent, client, events
 
 
@@ -360,3 +426,189 @@ def test_actuate_commands_are_rate_limited(tmp_path):
     statuses = [r["status"] for r in client.results]
     assert statuses.count("ok") == agent.settings.rate_actuate_per_min
     assert "refused" in statuses
+
+
+# ── the install pre-flight ───────────────────────────────────────────────────
+
+
+def test_an_install_turns_on_community_policies_when_it_may(tmp_path):
+    # Every repo we publish is a third-party repo, and the daemon refuses
+    # those unless the robot is told to accept them. The agent can write
+    # that one key, and does.
+    agent, client, events = make_agent(
+        tmp_path, [], config={"policy.ground_pick_period": 13.457143}
+    )
+    agent._execute(
+        _command("policy.install", {"class": "a", "repo": "o/n", "name": "x"})
+    )
+    assert client.results[0]["status"] == "ok"
+    assert agent.config_writer.effective_of("policy.allow_community") is True
+    assert any(e.get("event") == "config_written" for e in events)
+
+
+def test_an_install_is_refused_when_config_writes_are_not_allowed(tmp_path):
+    # The owner's choice, made when the agent was configured.
+    agent, client, _ = make_agent(
+        tmp_path,
+        [],
+        config={"policy.ground_pick_period": 13.457143},
+        allow_config_writes=False,
+    )
+    agent._execute(
+        _command("policy.install", {"class": "a", "repo": "o/n", "name": "x"})
+    )
+    result = client.results[0]
+    assert result["status"] == "refused"
+    assert "allow_community" in result["reason"]
+    assert "robotctl configure" in result["reason"]
+
+
+def test_an_install_is_refused_when_the_config_cannot_be_read(tmp_path):
+    def unreadable():
+        return None
+
+    agent, client, _ = make_agent(tmp_path, [])
+    agent.config_reader = unreadable
+    agent._execute(
+        _command("policy.install", {"class": "a", "repo": "o/n", "name": "x"})
+    )
+    assert client.results[0]["status"] == "refused"
+
+
+def test_a_phase_policy_sets_the_period_it_was_trained_at(tmp_path):
+    # The daemon discards the manifest's period_s and drives the phase at the
+    # robot's own value. So the agent writes that value before installing —
+    # otherwise the policy installs and the duck moves at the wrong rate.
+    agent, client, _ = make_agent(
+        tmp_path,
+        [],
+        config={"policy.allow_community": True, "policy.ground_pick_period": 4.0},
+    )
+    agent._execute(
+        _command(
+            "policy.install",
+            {"class": "c", "repo": "o/n", "period_s": 13.457143},
+        )
+    )
+    assert client.results[0]["status"] == "ok"
+    assert agent.config_writer.effective_of("policy.ground_pick_period") == 13.457143
+
+
+def test_a_phase_policy_is_refused_when_config_writes_are_not_allowed(tmp_path):
+    agent, client, _ = make_agent(
+        tmp_path,
+        [],
+        config={"policy.allow_community": True, "policy.ground_pick_period": 4.0},
+        allow_config_writes=False,
+    )
+    agent._execute(
+        _command(
+            "policy.install",
+            {"class": "c", "repo": "o/n", "period_s": 13.457143},
+        )
+    )
+    result = client.results[0]
+    assert result["status"] == "refused"
+    assert "ground_pick_period" in result["reason"]
+    assert "robotctl configure" in result["reason"]
+
+
+def test_the_base_config_is_never_touched(tmp_path):
+    # The base layer is the image's file. A bad value there stops the daemon
+    # and systemd crash-loops the robot.
+    writer = make_writer(tmp_path)
+    writer.base_path.parent.mkdir(parents=True, exist_ok=True)
+    writer.base_path.write_text("[policy]\nwalk = \"x\"\n", encoding="utf-8")
+    before = writer.base_path.read_text(encoding="utf-8")
+
+    agent, client, _ = make_agent(
+        tmp_path, [], writer=writer, config={"policy.allow_community": True}
+    )
+    agent._execute(
+        _command("policy.install", {"class": "a", "repo": "o/n", "name": "x"})
+    )
+    assert client.results[0]["status"] == "ok"
+    assert writer.base_path.read_text(encoding="utf-8") == before
+
+
+def test_a_phase_policy_tells_the_daemon_to_re_read_its_config(tmp_path):
+    agent, client, _ = make_agent(tmp_path, [])
+    agent._execute(
+        _command(
+            "policy.install",
+            {"class": "c", "repo": "o/n", "period_s": 13.457143},
+        )
+    )
+    assert client.results[0]["status"] == "ok"
+    assert agent.reloaded, "robotd only re-reads [policy] when it is told to"
+
+
+def test_a_reload_that_fails_is_reported_but_the_install_stands(tmp_path):
+    from microduck_agent import ipc
+
+    def failing():
+        raise ipc.IpcError("cannot reach robotd at /run/robotd.sock")
+
+    agent, client, _ = make_agent(tmp_path, [], ipc_reload=failing)
+    agent._execute(
+        _command(
+            "policy.install",
+            {"class": "c", "repo": "o/n", "period_s": 13.457143},
+        )
+    )
+    result = client.results[0]
+    assert result["status"] == "ok"
+    assert "restart robotd" in result["note"]
+
+
+def test_a_refused_command_changes_nothing_on_the_robot(tmp_path):
+    # The pre-flight can WRITE. It must not run for a command that was never
+    # going to: a stale command must not change a file on its way out.
+    agent, client, _ = make_agent(
+        tmp_path, [], config={"policy.ground_pick_period": 13.457143}
+    )
+    old = time.time() - 3600
+    agent._execute(
+        _command(
+            "policy.install",
+            {"class": "a", "repo": "o/n", "name": "x"},
+            issued_at=old,
+            expires_at=old + 1,
+        )
+    )
+    assert client.results[0]["status"] == "refused"
+    user_layer = agent.config_writer.user_path
+    written = user_layer.read_text(encoding="utf-8") if user_layer.exists() else ""
+    assert "allow_community" not in written
+
+
+def test_a_key_the_base_already_carries_is_not_a_failure(tmp_path):
+    # The daemon's listing shows only the keys that DIVERGE from the base. A
+    # value the base already had is not in it — which is not the same as the
+    # write having failed.
+    writer = make_writer(tmp_path)
+    writer.base_path.parent.mkdir(parents=True, exist_ok=True)
+    writer.base_path.write_text("[policy]\nallow_community = true\n", encoding="utf-8")
+    writer.user_path.parent.mkdir(parents=True, exist_ok=True)
+    writer.user_path.write_text("[policy]\nallow_community = false\n", encoding="utf-8")
+
+    agent, client, _ = make_agent(tmp_path, [], writer=writer, config={})
+    agent._execute(_command("policy.install", {"class": "a", "repo": "o/n", "name": "x"}))
+    assert client.results[0]["status"] == "ok"
+    assert writer.effective_of("policy.allow_community") is True
+
+
+def test_the_config_reader_is_tolerant_of_the_listing_shape():
+    from microduck_agent.robotconfig import allow_community, ground_pick_period, parse_config
+
+    listing = json.dumps([{"key": "policy.allow_community", "value": True}])
+    assert allow_community(parse_config(listing)) is True
+
+    listing = json.dumps([{"name": "policy.ground_pick_period", "value": 13.457143}])
+    assert ground_pick_period(parse_config(listing)) == 13.457143
+
+    listing = json.dumps({"policy.allow_community": "true"})
+    assert allow_community(parse_config(listing)) is True
+
+    assert parse_config("not json") is None
+    assert allow_community({}) is None

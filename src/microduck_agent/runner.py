@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from . import executor as executor_module
+from . import ipc, robotconfig, userlayer
 from .arming import Arming, NonceMemory
 from .client import Client, Response, SiteError, backoff_delay
 from .ops import ACTUATING, BadRequest, OPS, build_argv
@@ -67,6 +68,9 @@ class Agent:
         *,
         audit: AuditFn | None = None,
         run: RunFn | None = None,
+        config_reader: Callable[[], dict[str, Any]] | None = None,
+        config_writer: userlayer.ConfigWriter | None = None,
+        ipc_reload: Callable[[], Any] | None = None,
         clock: Callable[[], float] = time.time,
     ) -> None:
         self.settings = settings
@@ -75,6 +79,9 @@ class Agent:
         self.nonces = nonces or NonceMemory()
         self.audit = audit or _default_audit
         self.run = run or executor_module.run
+        self.config_reader = config_reader or robotconfig.read_config
+        self.config_writer = config_writer or userlayer.ConfigWriter()
+        self.ipc_reload = ipc_reload or ipc.reload_policies
         self.clock = clock
         self.limiter = RateLimiter(
             read_per_min=settings.rate_read_per_min,
@@ -158,7 +165,7 @@ class Agent:
         try:
             argv = build_argv(op_name, args)
         except BadRequest as exc:
-            self._report(command_id, "refused", reason=str(exc))
+            self._report(command_id, "refused", reason=str(exc), op=op_name)
             self._log({"event": "refused", "op": op_name, "reason": str(exc)})
             return
 
@@ -172,20 +179,20 @@ class Agent:
             skew = self.clock() - float(issued_at)
             if skew > self.settings.command_max_skew_s:
                 reason = f"command is {skew:.0f}s old (max {self.settings.command_max_skew_s:.0f}s)"
-                self._report(command_id, "refused", reason=reason)
+                self._report(command_id, "refused", reason=reason, op=op_name)
                 self._log({"event": "refused", "op": op_name, "reason": reason})
                 return
         expires_at = command.get("expires_at")
         if isinstance(expires_at, (int, float)) and self.clock() > float(expires_at):
             reason = "command expired before it arrived"
-            self._report(command_id, "refused", reason=reason)
+            self._report(command_id, "refused", reason=reason, op=op_name)
             self._log({"event": "refused", "op": op_name, "reason": reason})
             return
         nonce = command.get("nonce")
         if isinstance(nonce, str) and nonce:
             if self.nonces.seen(nonce):
                 reason = "this command has already run (replayed nonce)"
-                self._report(command_id, "refused", reason=reason)
+                self._report(command_id, "refused", reason=reason, op=op_name)
                 self._log({"event": "refused", "op": op_name, "reason": reason})
                 return
 
@@ -195,13 +202,26 @@ class Agent:
                 f"{op_name} needs local arming; run `microduck-agent arm --minutes 10` "
                 "on the robot"
             )
-            self._report(command_id, "refused", reason=reason)
+            self._report(command_id, "refused", reason=reason, op=op_name)
             self._log({"event": "refused", "op": op_name, "reason": reason})
             return
 
+        # Pre-flight. Two things can make an install succeed and still leave
+        # the robot wrong, and both are silent from the daemon's side. This
+        # runs after every refusal above it, because it can WRITE to the
+        # robot's config: a command that was never going to run must not
+        # change a file on the way to being turned away.
+        note = None
+        if op_name == "policy.install":
+            refusal = self._prepare_install(args)
+            if refusal:
+                self._report(command_id, "refused", reason=refusal, op=op_name)
+                self._log({"event": "refused", "op": op_name, "reason": refusal})
+                return
+
         if not self.limiter.allow(tier, now=self.clock()):
             reason = f"too many {tier} commands in the last minute"
-            self._report(command_id, "refused", reason=reason)
+            self._report(command_id, "refused", reason=reason, op=op_name)
             self._log({"event": "refused", "op": op_name, "reason": reason})
             return
 
@@ -211,7 +231,13 @@ class Agent:
             # its effect, and a retry of it is a second effect.
             self.nonces.remember(nonce)
 
-        self._report(command_id, outcome.status, outcome=outcome)
+        # A phase policy needs the daemon to re-read its config, because the
+        # period it was trained at lives in a file the daemon only reads when
+        # it is told to.
+        if outcome.status == "ok" and op_name == "policy.install":
+            note = self._reload_after_install(args)
+
+        self._report(command_id, outcome.status, outcome=outcome, note=note, op=op_name)
         self._log(
             {
                 "event": "ran",
@@ -225,17 +251,190 @@ class Agent:
         if op_name == "health" and outcome.status == "ok":
             self._last_health = {"raw": outcome.stdout[-2000:], "degraded": _looks_degraded(outcome.stdout)}
 
-    def _report(self, command_id: str, status: str, *, outcome=None, reason: str | None = None) -> None:
+    def _prepare_install(self, args: dict) -> str | None:
+        """Make the robot able to take this policy, or say why it cannot.
+
+        Two settings have to be right before a community policy can be
+        installed and driven correctly, and both of them live in the robot's
+        user config layer — the file upstream intends the owner to write, and
+        the only file of the two that a broken value does not stop the robot.
+
+        ``policy.allow_community``
+            Whether the daemon will fetch a repo outside ``pollen-robotics``
+            at all. Every policy we publish is one, so without this the
+            install fails with a message that says nothing about which key is
+            wrong.
+
+        ``policy.ground_pick_period``
+            The length of one ground-pick cycle, for a class-c policy. The
+            daemon **discards** the manifest's copy and drives the phase at
+            the robot's own value, so a mismatch installs a policy that moves
+            plausibly and wrongly — the failure this whole check exists for.
+
+        The agent writes them when it is allowed to, and refuses with the
+        owner's exact manual step when it is not.
+        """
+        config = self.config_reader()
+        if config is None:
+            return "could not read the robot's configuration, so the install was not attempted"
+
+        allowed = robotconfig.allow_community(config)
+        if allowed is not True:
+            problem = self._ensure_config("policy.allow_community", True)
+            if problem:
+                return problem
+            if not self._config_key_is_effective("policy.allow_community", True):
+                return (
+                    "this robot still refuses community policies after the agent wrote "
+                    "policy.allow_community, so the install was not attempted"
+                )
+
+        if str(args.get("class")) == "c":
+            wanted = robotconfig.as_float(args.get("period_s"))
+            if wanted is None:
+                return (
+                    "a class-c policy needs its period_s, because the daemon discards the "
+                    "manifest's copy and drives the phase at the robot's own value"
+                )
+            actual = robotconfig.ground_pick_period(config)
+            if actual is None or abs(actual - wanted) > 0.0005:
+                problem = self._ensure_config("policy.ground_pick_period", wanted)
+                if problem:
+                    return problem
+        return None
+
+    def _ensure_config(self, key: str, value: Any) -> str | None:
+        """Put one key in the robot's user layer, or say why it cannot.
+
+        None means the robot is ready. A string is for the site: it says what
+        went wrong and, when the owner has to do it, exactly what to type.
+        """
+        if not self.settings.allow_config_writes:
+            return self._manual_step(key, value)
+
+        try:
+            change = self.config_writer.ensure(key, value)
+        except userlayer.ConfigError as exc:
+            return f"the robot's configuration could not be prepared: {exc}"
+        if change.error:
+            return f"the robot's configuration could not be prepared: {change.error}"
+        if not change.changed:
+            return None
+
+        self._log(
+            {
+                "event": "config_written",
+                "key": key,
+                "value": value,
+                "previous": change.previous,
+                "path": str(self.config_writer.user_path),
+            }
+        )
+
+        if self._config_key_is_effective(key, value):
+            return None
+
+        # The daemon did not take it. Put the file back the way it was — a
+        # layer it rejects is a robot running something else, and the owner
+        # should be left with the robot they had.
+        self.config_writer.restore(change.previous_text)
+        self._log({"event": "config_rolled_back", "key": key, "value": value})
+        return (
+            f"{key} was written to {self.config_writer.user_path} but the robot does not "
+            "read it back as the value asked for, so the file was put back and the "
+            "install was not attempted. `robotctl health` will say whether the daemon "
+            "rejected the layer."
+        )
+
+    def _config_key_is_effective(self, key: str, value: Any) -> bool:
+        """Does the robot read this key as this value?
+
+        The check is the daemon's own listing, not the agent's arithmetic: the
+        agent can compute what it wrote, but only the robot can say whether it
+        accepted it. A key missing from the listing is not a failure by
+        itself — the listing only shows keys that differ from the base, so a
+        value the base already had is not in it.
+        """
+        config = self.config_reader()
+        if config is None:
+            return False
+        listed = robotconfig.lookup(config, key)
+        if listed is not None:
+            if isinstance(value, bool):
+                return bool(listed) is value
+            number = robotconfig.as_float(listed)
+            return number is not None and abs(number - float(value)) <= 0.0005
+        try:
+            found, base = self.config_writer.base_of(key)
+        except userlayer.ConfigError:
+            return False
+        return bool(found and base == value)
+
+    def _manual_step(self, key: str, value: Any) -> str:
+        """What the owner has to type, when the agent will not type it."""
+        if key == "policy.allow_community":
+            return (
+                "this robot refuses community policies (policy.allow_community is off), "
+                "and every policy we publish is a third-party repo. Turn it on, on the "
+                "robot:\n"
+                "    sudo robotctl configure      # [policy] allow_community = true\n"
+                "  (`configure` is a terminal UI; it says nothing needs restarting for "
+                "this key)"
+            )
+        return (
+            f"this robot would drive a phase at a different rate than this policy was "
+            f"trained at, and the daemon discards the manifest's copy — so the robot's "
+            f"own value has to be {value}. Set it, on the robot:\n"
+            f"    sudo robotctl configure      # [policy] ground_pick_period = {value}"
+        )
+
+    def _reload_after_install(self, args: dict) -> str | None:
+        """Tell robotd to re-read `[policy]`, and say if it could not.
+
+        Only a class-c policy needs this. The period it was trained at lives
+        in the robot's config, and ``robotd`` reads that file once at
+        startup and then only when it is told to. Without the reload the
+        duck keeps the rate it had, which is the exact wrong-motion this
+        agent exists to prevent.
+        """
+        if str(args.get("class")) != "c":
+            return None
+        try:
+            self.ipc_reload()
+        except ipc.IpcError as exc:
+            self._log({"event": "reload_failed", "error": str(exc)})
+            return (
+                f"the policy is installed, but robotd was not told to re-read its config "
+                f"({exc}), so it may still drive the phase at the old rate until the "
+                f"daemon restarts: sudo systemctl restart robotd"
+            )
+        self._log({"event": "reloaded"})
+        return None
+
+    def _report(
+        self,
+        command_id: str,
+        status: str,
+        *,
+        outcome=None,
+        reason: str | None = None,
+        note: str | None = None,
+        op: str | None = None,
+    ) -> None:
         payload: dict[str, Any] = {
             "agent_id": self.client.agent_id,
             "command_id": command_id,
             "status": status,
         }
+        if op:
+            payload["op"] = op
         if outcome is not None:
             payload.update(outcome.as_result())
             payload["status"] = status
         if reason:
             payload["reason"] = reason
+        if note:
+            payload["note"] = note
         try:
             self.client.result(payload)
         except SiteError as exc:

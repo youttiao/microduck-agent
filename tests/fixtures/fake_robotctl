@@ -9,6 +9,12 @@ Put it on PATH and the agent will use it instead of the real thing:
     FAKE_ROBOTCTL_LOG=/tmp/calls.log PATH=/tmp/fakebin:$PATH ...
 
 Set `FAKE_ROBOTCTL_FAIL` to a substring; any command containing it exits 1.
+
+Set `FAKE_ROBOTCTL_STATE` to a JSON file, and the fake keeps the robot's
+state in it — which settings the robot has, which policy is in which slot,
+which skills exist. The fake `configure --list --json` then reports from that
+file, the way the real one reports the merged view of the two config layers,
+so an agent that writes a config file can be seen to take effect.
 """
 
 from __future__ import annotations
@@ -18,6 +24,7 @@ import os
 import sys
 
 LOG = os.environ.get("FAKE_ROBOTCTL_LOG")
+STATE = os.environ.get("FAKE_ROBOTCTL_STATE")
 
 #: argv[1:] -> (exit code, stdout, stderr)
 ANSWERS: dict[tuple[str, ...], tuple[int, str, str]] = {
@@ -35,12 +42,126 @@ ANSWERS: dict[tuple[str, ...], tuple[int, str, str]] = {
         "",
     ),
     ("policy", "check", "--json"): (0, '{"ok": true}\n', ""),
-    ("configure", "--list", "--json"): (
-        0,
-        json.dumps([{"key": "policy.allow_community", "value": True, "default": False}]) + "\n",
-        "",
-    ),
 }
+
+
+def load_state() -> dict:
+    if not STATE or not os.path.exists(STATE):
+        return {}
+    try:
+        with open(STATE, encoding="utf-8") as handle:
+            return json.load(handle)
+    except (OSError, ValueError):
+        return {}
+
+
+def save_state(state: dict) -> None:
+    if not STATE:
+        return
+    with open(STATE, "w", encoding="utf-8") as handle:
+        json.dump(state, handle, indent=2)
+
+
+def _read_toml(path: str) -> dict:
+    """The scalar keys of a TOML file, as `section.key` -> value."""
+    if not path or not os.path.exists(path):
+        return {}
+    with open(path, encoding="utf-8") as handle:
+        text = handle.read()
+    try:
+        import tomllib
+    except ImportError:
+        return _read_toml_by_hand(text)
+    data = tomllib.loads(text)
+    out: dict = {}
+    for section, value in data.items():
+        if not isinstance(value, dict):
+            continue
+        for key, item in value.items():
+            if isinstance(item, (bool, int, float, str)):
+                out[f"{section}.{key}"] = item
+    return out
+
+
+def _read_toml_by_hand(text: str) -> dict:
+    out: dict = {}
+    section = ""
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            section = stripped[1:-1].strip()
+            continue
+        if "=" not in stripped or stripped.startswith("#"):
+            continue
+        key, _, value = stripped.partition("=")
+        value = value.split("#")[0].strip()
+        if value in ("true", "false"):
+            parsed: object = value == "true"
+        else:
+            try:
+                parsed = float(value)
+            except ValueError:
+                parsed = value.strip("\"'")
+        if section:
+            out[f"{section}.{key.strip()}"] = parsed
+    return out
+
+
+def answer_config_list(argv: list[str]) -> tuple[int, str, str] | None:
+    """`configure --list --json` — the merged view, from the real files.
+
+    The fake reads the same two files the daemon reads — the base layer and
+    the owner's layer — and merges them the way upstream merges them, key by
+    key. So an agent that writes a config file is seen to take effect, and
+    the listing the agent checks itself against is the real thing.
+    """
+    if tuple(argv) != ("configure", "--list", "--json"):
+        return None
+    merged = _read_toml(os.environ.get("FAKE_ROBOTCTL_BASE", ""))
+    merged.update(_read_toml(os.environ.get("FAKE_ROBOTCTL_USER", "")))
+    rows = [
+        {
+            "key": key,
+            "value": value,
+            "default": False if isinstance(value, bool) else None,
+            "doc": "a setting this robot has changed",
+        }
+        for key, value in sorted(merged.items())
+    ]
+    return 0, json.dumps(rows) + "\n", ""
+
+
+def answer_stateful(argv: list[str]) -> tuple[int, str, str] | None:
+    """The commands that change the fake robot's state."""
+    state = load_state()
+
+    if len(argv) == 4 and argv[:2] == ["policy", "load"]:
+        slot, source = argv[2], argv[3]
+        slots = state.setdefault("slots", {})
+        slots[slot] = source
+        save_state(state)
+        return 0, f"  {slot:13s} {source}\n  the swap is still settling\n", ""
+
+    if len(argv) == 4 and argv[:2] == ["policy", "add"]:
+        name, source = argv[2], argv[3]
+        skills = state.setdefault("skills", [])
+        if name not in skills:
+            skills.append(name)
+        save_state(state)
+        return 0, f"{name} added, 1.2s\n", ""
+
+    if len(argv) == 3 and argv[:2] == ["robot", "do"]:
+        skill = argv[2]
+        if skill not in (state.get("skills") or []):
+            return 5, "", f'"{skill}" is not a skill this robot has\n'
+        return 0, f'"{skill}" queued\n', ""
+
+    if len(argv) == 4 and argv[:2] == ["pad", "bind"]:
+        button, skill = argv[2], argv[3]
+        save_state(state)
+        return 0, f"{button} runs {skill}\n  padd picks this up within a second\n", ""
+
+    return None
 
 
 def main() -> int:
@@ -54,7 +175,11 @@ def main() -> int:
         print(f"fake: refusing {argv!r}", file=sys.stderr)
         return 1
 
-    answer = ANSWERS.get(tuple(argv))
+    answer = answer_config_list(argv)
+    if answer is None:
+        answer = answer_stateful(argv)
+    if answer is None:
+        answer = ANSWERS.get(tuple(argv))
     if answer is None:
         # Anything the agent invents that this fake does not know: succeed
         # quietly, like a real robotctl would for a valid command.

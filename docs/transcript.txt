@@ -1,0 +1,61 @@
+==========================================================================
+microduck-agent — a run against a fake robot
+==========================================================================
+
+The robot is a `robotctl` that answers from a table. The site hands
+out a script of commands. Everything else is the real agent.
+
+-- the agent starts --------------------------------------------------
+   registered as agt_test
+
+-- heartbeat ---------------------------------------------------------
+   -> the site was told: armed_until=None, health=(not read yet)
+
+-- a read op — the site asks the robot how it is ---------------------
+   -> robotctl health
+   -> robotctl policy list --json
+
+-- the owner arms the duck — on the robot, not on the site -----------
+   microduck-agent arm --minutes 10
+   -> armed until 17:09:24
+   The site can see that. It cannot arm, extend, or shorten it.
+
+-- a motion op, inside the arming window -----------------------------
+   -> robotctl robot do polite-bow
+
+-- the window closes -------------------------------------------------
+   ... eleven minutes pass
+
+-- a motion op, outside the arming window ----------------------------
+   -> nothing ran
+
+-- an op that is not in the allowlist --------------------------------
+   -> nothing ran, and no argv was ever built
+
+-- an install — a phase policy, on a robot that is not configured for it 
+   the site asks for a class-c policy trained at 13.457143 s
+   the robot's ground_pick_period is unset, so it would drive the
+   phase at the OFFICIAL ground pick's rate — plausibly and wrongly
+
+   the agent wrote ONE key into the owner layer:
+       [policy]
+       ground_pick_period = 13.457143
+       allow_community = true
+   -> robotctl policy load ground_pick youttiao/microduck-cmu43-pick
+   -> robot.reloadPolicies   (robotd re-reads [policy] from disk)
+
+-- what the site was told, in order ----------------------------------
+   1. ok       health
+   2. ok       policy.list
+   3. ok       skill.do
+   4. refused  skill.do  — skill.do needs local arming; run `microduck-agent arm --minutes 10` on the robot
+   5. refused  robot.move  — unknown op 'robot.move'; this agent knows ['config.list', 'health', 'logs.tail', 'pad.bind', 'policy.check', 'policy.install', 'policy.list', 'policy.remove', 'policy.search', 'skill.do', 'version']
+   6. refused  net.connect  — unknown op 'net.connect'; this agent knows ['config.list', 'health', 'logs.tail', 'pad.bind', 'policy.check', 'policy.install', 'policy.list', 'policy.remove', 'policy.search', 'skill.do', 'version']
+   7. ok       policy.install
+
+-- every command the agent actually ran ------------------------------
+   $ robotctl health
+   $ robotctl policy list --json
+   $ robotctl robot do polite-bow
+   $ robotctl policy load ground_pick youttiao/microduck-cmu43-pick
+

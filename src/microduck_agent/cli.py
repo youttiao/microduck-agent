@@ -17,6 +17,7 @@ import time
 from pathlib import Path
 
 from . import executor as executor_module
+from . import ipc, userlayer
 from .arming import Arming, NonceMemory
 from .client import Client
 from .runner import Agent
@@ -110,8 +111,15 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         except Exception as exc:  # noqa: BLE001 - the doctor reports, it does not raise
             problems.append(f"{CONFIG_FILE} is not usable: {exc}")
 
-    # The daemon refuses every third-party repo unless this is on. It is a TUI
-    # with no non-interactive setter, so this is the owner's one manual step.
+    # The daemon refuses every third-party repo unless this is on. The agent
+    # can turn it on itself, or it can print the owner's manual step — which
+    # one it will do is the owner's decision, made at configure time.
+    settings = None
+    try:
+        settings = load_settings()
+    except Exception:  # noqa: BLE001 - the doctor reports, it does not raise
+        settings = None
+
     try:
         outcome = executor_module.run(
             ["robotctl", "configure", "--list", "--json"], timeout=30.0
@@ -122,18 +130,43 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             allowed = _allow_community(outcome.stdout)
             if allowed is True:
                 notes.append("policy.allow_community: true")
-            elif allowed is False:
+            elif settings is not None and settings.allow_config_writes:
+                notes.append(
+                    "policy.allow_community: off — the agent will turn it on when a "
+                    "policy needs it"
+                )
+            else:
                 problems.append(
                     "policy.allow_community is false — every policy we publish is a "
                     "third-party repo and the daemon refuses those. Turn it on:\n"
                     "    sudo robotctl configure      # [policy] allow_community = true\n"
                     "  (`configure` is a TUI: it needs a terminal, and it says what to "
-                    "restart — nothing, for this key)"
+                    "restart — nothing, for this key)\n"
+                    "  or, without a terminal: "
+                    "sudo microduck-agent config --key policy.allow_community --value true"
                 )
-            else:
-                notes.append("policy.allow_community: not found in the config listing")
     except OSError as exc:
         problems.append(f"could not run robotctl: {exc}")
+
+    if settings is not None:
+        notes.append(
+            "config writes: "
+            + ("allowed (policy.allow_community, policy.ground_pick_period)"
+               if settings.allow_config_writes
+               else "not allowed — the agent prints the step instead")
+        )
+
+    # The daemon re-reads [policy] only when it is told to, and only the agent
+    # tells it to. If the socket is not there, the phase policies will not be
+    # driven at the right rate.
+    socket_path = ipc.SOCKET_PATH
+    if socket_path.exists():
+        notes.append(f"robotd socket: {socket_path}")
+    else:
+        problems.append(
+            f"{socket_path} does not exist — robotd is not running, or is on another "
+            "machine. A phase policy would install but be driven at the wrong rate."
+        )
 
     print("microduck-agent doctor")
     for note in notes:
@@ -154,8 +187,88 @@ def _cmd_configure(args: argparse.Namespace) -> int:
         token=args.token,
         robot_id=args.robot_id,
         robot_name=args.robot_name,
+        allow_config_writes=args.allow_config_writes,
     )
     print(f"wrote {args.config}")
+    if args.allow_config_writes:
+        print(
+            "The agent may put two keys in this robot's user config when a policy "
+            "needs them: policy.allow_community and policy.ground_pick_period. "
+            "The base config is never touched. Turn it off with "
+            "`microduck-agent configure --no-allow-config-writes ...`."
+        )
+    else:
+        print(
+            "The agent will not change this robot's config. When a policy needs a "
+            "setting it does not have, it will tell you the line to add by hand."
+        )
+    return 0
+
+
+def _cmd_config(args: argparse.Namespace) -> int:
+    """Read and write the two keys the agent owns, without a terminal UI.
+
+    `robotctl configure` is a full-screen editor that refuses to run without
+    a TTY. This is the same edit, non-interactively, through the same
+    validated write path — for the two keys that are safe to change.
+    """
+    writer = userlayer.ConfigWriter()
+    if args.key is None:
+        for key in sorted(userlayer.WRITABLE):
+            found, value = writer.effective(key)
+            shown = value if found else userlayer.DEFAULTS.get(key)
+            if shown is None:
+                shown = "(unset)"
+            print(f"{key:32s} {shown}")
+        print()
+        print(f"base  {writer.base_path}")
+        print(f"user  {writer.user_path}")
+        print(
+            "\nThe listing the daemon gives is the merged view of the two layers; "
+            "the value above is the merged value too."
+        )
+        return 0
+
+    if args.key not in userlayer.WRITABLE:
+        print(
+            f"{args.key} is not a key this agent writes.\n"
+            f"It writes: {', '.join(sorted(userlayer.WRITABLE))}",
+            file=sys.stderr,
+        )
+        return 2
+    if args.value is None:
+        print("give a value (or leave the key off to show the current one)", file=sys.stderr)
+        return 2
+
+    kind = userlayer.WRITABLE[args.key]
+    if kind == "bool":
+        value = args.value.strip().lower() in ("true", "on", "yes", "1")
+    else:
+        try:
+            value = float(args.value)
+        except ValueError:
+            print(f"{args.value!r} is not a number of seconds", file=sys.stderr)
+            return 2
+
+    try:
+        change = writer.ensure(args.key, value)
+    except userlayer.ConfigError as exc:
+        print(f"could not write {args.key}: {exc}", file=sys.stderr)
+        return 1
+    if change.error:
+        print(f"could not write {args.key}: {change.error}", file=sys.stderr)
+        return 1
+    if not change.changed:
+        print(f"{args.key} is already {value!r}")
+        return 0
+    previous = change.previous if change.previous is not None else "(unset)"
+    print(f"{args.key} is now {value!r} (it was {previous})")
+    print(f"written to {writer.user_path}")
+    if args.key == "policy.ground_pick_period":
+        print(
+            "robotd only re-reads [policy] when it is told to. For this to take "
+            "effect now: sudo systemctl restart robotd"
+        )
     return 0
 
 
@@ -228,7 +341,27 @@ def build_parser() -> argparse.ArgumentParser:
     configure.add_argument("--token", required=True)
     configure.add_argument("--robot-id", required=True)
     configure.add_argument("--robot-name", default=None)
+    configure.add_argument(
+        "--allow-config-writes",
+        dest="allow_config_writes",
+        action="store_true",
+        default=True,
+        help="let the agent set the two policy keys it needs (the default)",
+    )
+    configure.add_argument(
+        "--no-allow-config-writes",
+        dest="allow_config_writes",
+        action="store_false",
+        help="never change the robot's config; the agent prints the step instead",
+    )
     configure.set_defaults(func=_cmd_configure)
+
+    config = sub.add_parser(
+        "config", help="read or set the two policy keys the agent owns"
+    )
+    config.add_argument("--key", default=None, choices=sorted(userlayer.WRITABLE) + [None])
+    config.add_argument("--value", default=None)
+    config.set_defaults(func=_cmd_config)
 
     return parser
 

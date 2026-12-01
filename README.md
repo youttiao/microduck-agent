@@ -13,11 +13,10 @@ rest safe:
 * **The robot opens no new port.** The agent dials out over HTTPS and
   long-polls for work. Home networks are NAT'd; an inbound port on a robot in
   someone's house is not an option.
-* **The agent is inside the trust boundary already.** It runs as a local user
-  in the `robot` group and shells out to `robotctl`, which is already on the
-  robot and already speaks the daemon's protocol over `/run/robotd.sock`. The
-  agent never re-implements that protocol and never needs a credential to
-  reach it.
+* **The agent is inside the trust boundary already.** It runs on the robot and
+  shells out to `robotctl`, which is already there and already speaks the
+  daemon's protocol. The agent never re-implements that protocol and never
+  needs a credential to reach it.
 
 ```
   the duck (behind a home router)              our website
@@ -28,7 +27,9 @@ rest safe:
   └──────────────────────────────┘  results    └──────────────────┘
 ```
 
-The wire protocol is in [`docs/protocol.md`](docs/protocol.md).
+The wire protocol is in [`docs/protocol.md`](docs/protocol.md). A run of the
+real agent against a fake robot — every line of it actually happened — is in
+[`docs/transcript.txt`](docs/transcript.txt).
 
 ## Install
 
@@ -49,38 +50,97 @@ sudo microduck-agent doctor
 ```
 
 `doctor` checks everything that could stop this: python3, `robotctl`, the
-config, and — importantly — whether the robot still refuses community
-policies.
+config, the daemon's socket, and — importantly — whether the robot still
+refuses community policies.
 
-## The one thing you do by hand
+A dry run of the installer, which changes nothing, is in
+[`docs/install-dry-run.txt`](docs/install-dry-run.txt).
 
-Every policy we publish is a third-party repo, and the daemon trusts only the
-`pollen-robotics` org by default. So the robot has to be told to accept ours:
+## The robot's configuration
+
+Two settings have to be right before a community policy can be installed and
+driven correctly, and both live in the robot's config:
+
+* **`policy.allow_community`** — whether the daemon will fetch a policy from a
+  Hub repo outside `pollen-robotics`. It trusts only that org by default, and
+  every policy we publish is somebody else's repo. Without this, the install
+  fails with a message that does not say which key is wrong.
+
+* **`policy.ground_pick_period`** — the length of one ground-pick cycle, for a
+  phase policy. The daemon **discards** the manifest's copy and drives the
+  phase at the robot's own value. On a stock robot that value is unset, which
+  resolves to the OFFICIAL ground pick's rate — so the policy installs, the
+  button works, and the duck moves at the wrong rate. Plausibly, and wrongly.
+
+Both live in `/var/lib/robot/robotd.toml`, the **owner layer**, which is
+layered over the image's `/etc/robot/robotd.toml` key by key. Upstream's own
+words: *"The owner's layer over DEFAULT_PATH: only the keys somebody changed
+on this robot."*
+
+### There is no upstream way to write them from a script
+
+* `robotctl configure` is a full-screen editor that hard-errors without a
+  terminal — `robotctl/src/configure.rs`: *"configure is interactive — run it
+  in a terminal"*. There is no `--set`.
+* The setter that would work — `robotd_params::edit::set_key`, with the same
+  validation and atomic write as the editor — has **zero callers** and is on
+  no command line.
+* No IPC call writes an arbitrary key. The calls that write `robotd.toml` are
+  `robot.loadPolicy`, `robot.setSkill`, `robot.removeSkill` and `pad.bind`,
+  and each writes one specific key.
+
+### So the agent writes them, into the owner layer, and only these two
+
+Every other key is refused — including the ones beside them in the same
+section: `mode`, `enabled`, `gain`, the action scales. The website may
+install a policy and set the period that policy was trained at. It may not
+retune the robot.
+
+When it writes, it:
+
+* takes the **same sidecar lock** upstream's editor takes
+  (`robotd.toml.lock`), because four processes share that file — `robotctl
+  configure`, `robotctl policy`, `robotctl pad` and `robotd` itself;
+* writes **atomically** — a temporary file in the same directory, `fsync`,
+  `rename`, then `fsync` of the directory;
+* edits **one line, or adds one**. It never re-serialises the file, because
+  upstream's merge replaces arrays whole: a user layer that is rewritten
+  rather than edited is one that can lose a skill;
+* puts the key **before** any `[[policy.skill]]` block, because a bare key
+  after one belongs to that skill and not to `[policy]`;
+* **checks the result against the daemon's own listing**
+  (`robotctl configure --list --json`), and **puts the file back** if the
+  daemon did not take it.
+
+### Why a mistake here is survivable
+
+This is the asymmetry the whole design rests on, and it is upstream's, not
+ours:
+
+* A broken **owner layer** is *set aside*. The daemon logs it, runs on the
+  base config, and reports itself **degraded** — naming the file. The robot
+  keeps walking.
+* A broken **base layer** is **fatal**. The daemon exits and systemd
+  crash-loops it.
+
+So the agent may write the one and never the other. It writes
+`/var/lib/robot/robotd.toml` and never `/etc/robot/robotd.toml`.
+
+### If you would rather it did not
 
 ```sh
-sudo robotctl configure        # [policy] allow_community = true
+sudo microduck-agent configure --no-allow-config-writes ...
 ```
 
-**The agent does not do this for you**, and there is no flag to make it. Two
-reasons, both from upstream's own source:
+and the agent refuses those installs with the step to do by hand instead:
 
-* `robotctl configure` is a terminal UI — `robotctl/src/configure.rs:531`
-  returns `Err("configure is interactive — run it in a terminal")` when stdout
-  is not a terminal. There is no `--set` and no `robotctl config set`.
-* The setter that would work — `robotd-params/src/edit.rs:833`,
-  `pub fn set_key(path, key, value)`, with the same validation and atomic
-  write as the TUI editor — is Rust, has **zero callers**, and is on no CLI.
+```sh
+sudo robotctl configure                  # [policy] allow_community = true
+sudo microduck-agent config --key policy.ground_pick_period --value 13.457143
+```
 
-And the reason the agent does not hand-roll a TOML editor instead is the trap
-in that file: a bad value in the **user layer** (`/var/lib/robot/robotd.toml`)
-discards **the whole layer**, silently, and leaves the robot running on the
-base config with a "degraded" health verdict. One wrong key throws away every
-other key the owner had set. A bad value in the **base layer**
-(`/etc/robot/robotd.toml`) is worse: the daemon exits and systemd crash-loops
-it. So the agent checks, and tells you the step, rather than writing a config
-file that a robot would reject.
-
-The agent **never** writes either file.
+The second one is the same edit, without a terminal. `robotctl configure`
+also works — it just needs a terminal.
 
 ## What the website can do
 
@@ -98,6 +158,9 @@ The agent **never** writes either file.
 | `pad.bind` | bind a gamepad button | no |
 | `skill.do` | **run a skill now** | **yes** |
 
+`policy.install` may write the two keys above, and only those, and only when
+a policy needs them.
+
 ## What the website cannot do
 
 Not under any flag, armed or not:
@@ -112,6 +175,7 @@ Not under any flag, armed or not:
 * `update.apply` / `update.rollback` / `pin` / `resetToGolden` — changes the
   daemon release
 * `system.setPairingPin`, `system.reboot`, `duck-detector update`
+* **any config key other than the two above**
 
 ### Why the narrow table
 
@@ -171,14 +235,41 @@ there and a phase policy put in another slot moves plausibly and wrongly.
   run, and a command that arrives late or twice is not executed.
 * **The token is revoked** — the agent stops and says why. It does not retry
   forever.
+* **A config write is rejected** — the file is put back and the install is
+  refused. `robotctl health` says whether the daemon took it.
 
 Every command, refusal and failure is appended to
 `/var/lib/microduck-agent/audit.log`.
+
+## What runs on the robot
+
+The unit runs as **`User=root` `Group=robot`** — upstream's own profile for a
+daemon that has to talk to the other daemons. `robotd`, `configd` and
+`updaterd` all run exactly this way.
+
+Root is not a choice the unit could make differently:
+
+* `robotctl policy add` probes `/etc/robot/robotd.toml.new` for writability,
+  so it needs root, and class-a policies are added that way;
+* fetching a policy from the Hub is `policy.fetch`, a **mutating** `updaterd`
+  call, and `updaterd` gates mutating calls by `SO_PEERCRED` against
+  `allow_uids`/`allow_gids` — which the shipped `updater.toml` leaves empty,
+  so **only uid 0 may fetch**;
+* the agent writes the owner config layer, and that file is root-owned.
+
+The hardening is copied from upstream's `configd.service` — the narrow-root
+profile — with `CapabilityBoundingSet=` empty and `ProtectSystem=strict`. The
+two writable paths are the agent's own state and `/var/lib/robot`.
+
+The board is a **Radxa Zero 3W** on **Armbian** (Debian 13 userland),
+`aarch64`, systemd 257+. It has `python3` and `curl`, and no `busybox`; the
+agent uses the Python standard library only and nothing else.
 
 ## Development
 
 ```sh
 python3 -m pytest tests/ -q          # no robot needed
+python3 tools/transcript.py           # a run against a fake robot
 python3 -m microduck_agent doctor     # on a robot
 ```
 

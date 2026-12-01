@@ -26,10 +26,10 @@ only**. The site stores the token (hashed for verification, or in the clear if
 it must display it once) and nothing else about the machine: no setup code, no
 Noise PSK, no WiFi passphrase.
 
-The agent never talks to the robot over the network. It runs as a local user in
-the `robot` group and shells out to `robotctl`, which already speaks the
-daemon's protocol over `/run/robotd.sock`. **That is why no machine credential
-is needed anywhere**: the agent is inside the trust boundary already.
+The agent never talks to the robot over the network. It runs on the robot, as
+`root` with the `robot` group, and shells out to `robotctl`, which already
+speaks the daemon's protocol over `/run/robotd.sock`. **That is why no machine
+credential is needed anywhere**: the agent is inside the trust boundary already.
 
 Every request carries:
 
@@ -157,6 +157,7 @@ agent stops polling and says so).
 {
   "agent_id": "agt_01J...",
   "command_id": "cmd_01J...",
+  "op": "skill.do",
   "status": "ok",
   "exit_code": 0,
   "stdout": "…",
@@ -174,8 +175,23 @@ allowlist, a stale nonce, a malformed request). A `refused` result carries a
 {
   "agent_id": "agt_01J...",
   "command_id": "cmd_01J...",
+  "op": "skill.do",
   "status": "refused",
   "reason": "skill.do needs local arming; run `microduck-agent arm --minutes 10` on the robot"
+}
+```
+
+A result may carry a `note` — a thing that happened **after** the command ran
+and did not change its status. The one that matters today: a phase policy
+whose install succeeded but whose reload of the daemon's config did not.
+
+```json
+{
+  "agent_id": "agt_01J...",
+  "command_id": "cmd_01J...",
+  "op": "policy.install",
+  "status": "ok",
+  "note": "the policy is installed, but robotd was not told to re-read its config (cannot reach robotd at /run/robotd.sock), so it may still drive the phase at the old rate until the daemon restarts: sudo systemctl restart robotd"
 }
 ```
 
@@ -232,7 +248,7 @@ say the robot is alive and well.
 | `policy.check` | read | `robotctl policy check --json` |
 | `config.list` | read | `robotctl configure --list --json` |
 | `logs.tail` | read | `journalctl -u robotd -n 200 --no-pager` |
-| `policy.install` | prepare | `robotctl policy add <name> <repo>` (class a) or `robotctl policy load <slot> <repo>` (classes b, c, s) |
+| `policy.install` | prepare | `robotctl policy add <name> <repo>` (class a) or `robotctl policy load <slot> <repo>` (classes b, c, s). A class-c install may also write `policy.ground_pick_period` into the robot's owner layer — see below |
 | `policy.remove` | prepare | `robotctl policy remove <name>` |
 | `pad.bind` | prepare | `robotctl pad bind <button> <skill>` |
 | `skill.do` | **actuate** | `robotctl robot do <name>` — needs local arming |
@@ -321,8 +337,58 @@ owner has armed the duck — trigger a skill.
 change its daemon release, change the pairing PIN, log in as the owner, or arm
 it.
 
-**The owner must do by hand, once, on the robot:** the `robotctl configure`
-step that turns on `policy.allow_community` (the daemon trusts only the
-`pollen-robotics` org by default, and `robotctl configure` is a TUI with no
-non-interactive setter). The agent **checks** this and refuses with the exact
-steps; it does not do it for the owner.
+**Can, with one narrow exception:** change two keys of the robot's owner
+config layer, and only when a policy needs them.
+
+## The two config keys the agent may write
+
+The agent may write `policy.allow_community` and `policy.ground_pick_period`
+into `/var/lib/robot/robotd.toml` — the robot's **owner layer**, which is
+layered over the image's base config key by key. It writes nothing else, and
+never touches the base layer.
+
+Why it has to be able to:
+
+* `policy.allow_community` — the daemon trusts only the `pollen-robotics` org
+  by default, and every policy we publish is somebody else's repo. Without
+  this key the install fails with a message that does not say which key is
+  wrong.
+* `policy.ground_pick_period` — the daemon **discards** the manifest's
+  `period_s` and drives a phase at the robot's own value. A phase policy
+  installed without it would move at the OFFICIAL ground pick's rate:
+  plausibly, and wrongly.
+
+There is no upstream way for a script to set either one: `robotctl configure`
+is a terminal UI, the setter that would work (`robotd_params::edit::set_key`)
+has no callers and is on no command line, and no IPC call writes an arbitrary
+key. The agent writes them itself, under upstream's own lock, atomically, by
+editing one line — and checks the result against the daemon's own listing,
+putting the file back if the daemon did not take it.
+
+The owner can forbid this: `microduck-agent configure --no-allow-config-writes`
+makes the agent refuse those installs with the step to do by hand instead.
+
+The site does not get to choose the values. `allow_community` is a constant;
+`ground_pick_period` comes from the policy's own manifest, and the agent
+range-checks it (0.5–60 s) before writing.
+
+## The phase install, end to end
+
+A class-`c` install is the only one with a sequence in it, and the site
+should expect it in this order:
+
+1. The agent checks the robot's `ground_pick_period` against the policy's.
+2. If they differ, the agent writes the policy's value into the owner layer
+   and checks the daemon took it. If the daemon did not, the file is put back
+   and the install is **refused** — the site sees `status: refused` with the
+   reason.
+3. The agent runs `robotctl policy load ground_pick <repo>`.
+4. The agent asks `robotd` to re-read `[policy]` from disk
+   (`robot.reloadPolicies` over `/run/robotd.sock`). Without this the daemon
+   keeps the rate it read at startup, which is the wrong rate the write was
+   meant to fix.
+
+Step 4 is a *prepare*-tier action — it changes what the robot will do — but
+upstream treats a reload as a change that disturbs the robot, so a duck that
+is standing goes home first. That is the safe direction, and it is the site's
+job to say so rather than to hide it.

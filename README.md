@@ -150,8 +150,10 @@ at 70% of the cycle, so a policy trained at one rate and driven at another
 does not play the way it was trained — the move comes up short, or plays
 fast. When the website sends the period the policy was trained at, the agent
 compares it with the one it is about to install and **refuses** if they
-disagree by more than a millisecond. The field is optional, because most of
-the catalogue does not say.
+disagree by more than a tenth of a percent — the same tolerance the site and
+the publish pipeline use, so the three cannot contradict each other about the
+same policy. The field is optional, because most of the catalogue does not
+say.
 
 * The reload re-reads the **merged** layers, so the key the agent wrote into
   the owner layer takes effect there and not before. The install itself does

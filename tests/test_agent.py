@@ -930,6 +930,51 @@ def test_a_policy_that_does_not_say_how_it_was_trained_is_installed(tmp_path):
     assert client.results[0]["status"] == "ok"
 
 
+def test_a_difference_too_small_to_matter_is_still_installed(tmp_path):
+    # The tolerance is relative — a tenth of a percent — and it is the site's
+    # and the publish pipeline's own. A stricter threshold here would refuse
+    # an install the owner was told was fine, with nothing to look up.
+    writer = make_writer(tmp_path)
+    agent, client, _ = make_agent(
+        tmp_path, [], writer=writer, config={"policy.allow_community": True}
+    )
+    agent._execute(
+        _command(
+            "policy.install",
+            {
+                "class": "c",
+                "repo": "o/n",
+                "period_s": 13.457143,
+                "trained_period_s": 13.46387,  # a tenth of a percent apart
+            },
+        )
+    )
+    assert client.results[0]["status"] == "ok"
+
+
+def test_a_period_that_is_not_a_length_of_time_stops_the_install(tmp_path):
+    # The period is written after the install, so a period the agent will
+    # not write has to stop the install — not follow it.
+    ran: list[list[str]] = []
+
+    def _run(argv: list[str]):
+        from microduck_agent.executor import Outcome
+
+        ran.append(argv)
+        return Outcome(status="ok", exit_code=0, stdout="ok\n")
+
+    writer = make_writer(tmp_path)
+    agent, client, _ = make_agent(
+        tmp_path, [], run=_run, writer=writer, config={"policy.allow_community": True}
+    )
+    agent._execute(
+        _command("policy.install", {"class": "c", "repo": "o/n", "period_s": 0.1})
+    )
+    result = client.results[0]
+    assert result["status"] == "refused"
+    assert not ran, "the policy was installed anyway"
+
+
 def test_an_install_that_is_not_a_phase_says_nothing_about_disturbances(tmp_path):
     agent, client, _ = make_agent(tmp_path, [])
     agent._execute(

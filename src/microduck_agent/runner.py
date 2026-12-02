@@ -316,12 +316,15 @@ class Agent:
             # rate and driven at another does not play the way it was
             # trained — the move comes up short, or plays fast.
             #
-            # The threshold is the publish pipeline's own: it warns when the
-            # run's period and the manifest's differ by more than a
-            # millisecond (`scripts/publish_from_run.py`), so the same
-            # difference means the same thing on both sides.
+            # The tolerance is **relative** — a tenth of a percent — and it is
+            # the site and the publish pipeline's own, so the three can never
+            # contradict each other about the same policy: one says "the
+            # same", one says "not the same", and the third one refuses an
+            # install the owner was told would be fine. The absolute
+            # millisecond the publish script uses is stricter for a long
+            # period, and strictness here is a refusal.
             trained = robotconfig.as_float(args.get("trained_period_s"))
-            if trained is not None and abs(trained - wanted) > 1e-3:
+            if trained is not None and wanted > 0 and abs(trained / wanted - 1.0) > 0.001:
                 return (
                     f"this policy was trained with a phase period of {trained:g} s, but it "
                     f"would be installed at {wanted:g} s. The daemon drives the phase at the "
@@ -329,6 +332,16 @@ class Agent:
                     "the move would not play the way it was trained. It has to be retrained "
                     "with the motion's own period (scripts/phase_recipe.py) or published with "
                     "the period it was trained at."
+                )
+            # The period has to be a real length of time before anything is
+            # installed: the write happens after the install, and a period
+            # the agent will not write should stop the install, not follow
+            # it.
+            if not userlayer.MIN_PERIOD_S <= wanted <= userlayer.MAX_PERIOD_S:
+                return (
+                    f"a phase period of {wanted:g} s is not a length of time a duck can be "
+                    f"driven at — it has to be between {userlayer.MIN_PERIOD_S:g} and "
+                    f"{userlayer.MAX_PERIOD_S:g} seconds, so the install was not attempted"
                 )
             actual = robotconfig.ground_pick_period(config)
             if actual is None or abs(actual - wanted) > 0.0005:

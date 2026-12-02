@@ -591,10 +591,11 @@ should expect it in this order:
    phase at the period it is given and takes the controls back at 70% of the
    cycle, so a policy trained at one rate and driven at another does not
    play the way it was trained — the move comes up short, or plays fast.
-   When the two disagree by more than a millisecond — the publish
-   pipeline's own threshold, so the same difference means the same thing on
-   both sides — the install is **refused**. The field is optional: most of
-   the catalogue does not say, and a guess would be worse than quiet.
+   When the two disagree by more than **a tenth of a percent** — the site's
+   and the publish pipeline's own tolerance, so the three can never
+   contradict each other about the same policy — the install is **refused**.
+   The field is optional: most of the catalogue does not say, and a guess
+   would be worse than quiet.
 2. The agent makes sure `policy.allow_community` is on. That one has to be
    in place **before** the install: it is the gate on the *fetch*, and
    updaterd re-reads the merged layers before every fetch, so it takes

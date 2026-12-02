@@ -518,12 +518,18 @@ The site does not get to choose the values. `allow_community` is a constant;
 range-checks it (0.5–60 s) before writing.
 
 `ground_pick_period` may arrive as a number or as **text**, and the agent
-writes whatever text it was given, character for character. That is the
-manifest's own digits: the project's rule for the period is *"copy it, do not
-change a character"*, and re-rendering it from a float is not copying it —
-`repr(float(x))` is the shortest text that round-trips, which is the same
-digits for most numbers and *not* the same digits for one with more precision
-than a double holds. The number is range-checked either way (0.5–60 s).
+writes the digits it was given. That is the manifest's own digits: the
+project's rule for the period is *"copy it, do not change a character"*, and
+re-rendering it from a float is not copying it. A whole number is written as
+a float literal (`13` → `13.0`), because that is what the key is declared as
+— and it is the form upstream's own editor writes: `robotd-params`'s own test
+asserts that a written file contains `duration = 6.0`, decimal point and all.
+The number is range-checked either way (0.5–60 s).
+
+Note that the value the robot reads is a **double** whatever the file says:
+TOML floats are doubles, so a period written with more digits than a double
+holds parses to the same double the number path would give. The digits are
+copied for the file's sake; the value is the same either way.
 
 ## The phase install, end to end
 

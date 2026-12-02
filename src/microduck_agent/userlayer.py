@@ -288,10 +288,17 @@ def _float_literal(text: str) -> str:
 
     A manifest can say ``"period_s": 13`` — an integer, and a whole number of
     seconds. Written verbatim that is a TOML *integer*, in a key upstream
-    declares as a float. Serde would accept it (its ``f64`` visitor takes
-    integers), so it is not a failure today — but the literal should say what
-    it is, rather than lean on the deserializer's leniency. ``"13"`` becomes
-    ``"13.0"``; ``"13.457143"`` is untouched.
+    declares as a float.
+
+    Upstream writes the float form, and its own test says so:
+    ``robotd-params/src/edit.rs`` asserts that a written file contains
+    ``duration = 6.0``, decimal point and all. (The ``f64::to_string()``
+    further down that file is the editor's *display* of a key that is unset
+    and has no default — a hint in the interface, not what lands in the
+    file.) So this is the form upstream's own editor writes, for the same
+    reason: the key is a float, and the literal should say so.
+
+    ``"13"`` becomes ``"13.0"``; ``"13.457143"`` is untouched.
     """
     if _INTEGER_RE.match(text):
         return repr(float(text))

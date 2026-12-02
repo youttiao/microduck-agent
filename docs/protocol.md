@@ -585,6 +585,16 @@ should expect it in this order:
    arrives without its period is **refused** before anything happens —
    installing a phase policy the robot cannot drive correctly is worse than
    not installing it.
+
+   The command may also carry `trained_period_s`: the phase period the
+   policy was **trained** at, when the site knows it. The daemon drives the
+   phase at the period it is given and takes the controls back at 70% of the
+   cycle, so a policy trained at one rate and driven at another does not
+   play the way it was trained — the move comes up short, or plays fast.
+   When the two disagree by more than a millisecond — the publish
+   pipeline's own threshold, so the same difference means the same thing on
+   both sides — the install is **refused**. The field is optional: most of
+   the catalogue does not say, and a guess would be worse than quiet.
 2. The agent makes sure `policy.allow_community` is on. That one has to be
    in place **before** the install: it is the gate on the *fetch*, and
    updaterd re-reads the merged layers before every fetch, so it takes

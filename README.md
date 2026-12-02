@@ -144,6 +144,15 @@ and a period written before a failed install is a robot left driving its own
 ground pick at a rate nobody trained it for, with nothing on the duck saying
 so. A failed install leaves the robot exactly as it was.
 
+**And a phase policy is only installed at the period it was trained at.** The
+daemon drives the phase at the period it is given and takes the controls back
+at 70% of the cycle, so a policy trained at one rate and driven at another
+does not play the way it was trained — the move comes up short, or plays
+fast. When the website sends the period the policy was trained at, the agent
+compares it with the one it is about to install and **refuses** if they
+disagree by more than a millisecond. The field is optional, because most of
+the catalogue does not say.
+
 * The reload re-reads the **merged** layers, so the key the agent wrote into
   the owner layer takes effect there and not before. The install itself does
   not do this: `robotctl policy load` changes a *slot*, and a slot change

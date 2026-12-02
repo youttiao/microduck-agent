@@ -335,6 +335,10 @@ def build_argv(op_name: str, args: dict) -> list[str]:
     if not isinstance(args, dict):
         raise BadRequest("args must be an object")
     unknown = set(args) - set(op.args) - {"class", "slot"}
+    # The phase period a policy was trained at, when the site knows it. It
+    # is only meaningful for a phase policy, so it is only accepted there.
+    if args.get("class") == "c":
+        unknown = unknown - {"trained_period_s"}
     if unknown:
         raise BadRequest(f"{op_name} does not take {sorted(unknown)}")
     return op.build(args)

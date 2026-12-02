@@ -856,6 +856,80 @@ def test_a_command_turned_away_for_the_rate_limit_writes_nothing(tmp_path):
     assert "policy.ground_pick_period" not in listing_of(writer)
 
 
+# ── was the policy trained at the period it is installed at? ─────────────────
+#
+# The daemon drives the phase at the period it is given and takes the
+# controls back at 70% of the cycle. A policy trained at one rate and
+# driven at another does not play the way it was trained: the move comes up
+# short, or plays fast. The publish pipeline warns about the same
+# difference when it publishes, and the site can refuse to queue such a
+# policy — this is the last gate before the duck moves.
+
+
+def test_a_policy_trained_at_another_period_is_refused(tmp_path):
+    ran: list[list[str]] = []
+
+    def _run(argv: list[str]):
+        from microduck_agent.executor import Outcome
+
+        ran.append(argv)
+        return Outcome(status="ok", exit_code=0, stdout="ok\n")
+
+    writer = make_writer(tmp_path)
+    agent, client, _ = make_agent(
+        tmp_path, [], run=_run, writer=writer, config={"policy.allow_community": True}
+    )
+    agent._execute(
+        _command(
+            "policy.install",
+            {
+                "class": "c",
+                "repo": "o/n",
+                "period_s": 13.457143,
+                "trained_period_s": 19.224,
+            },
+        )
+    )
+    result = client.results[0]
+    assert result["status"] == "refused"
+    assert "trained with a phase period of 19.224" in result["reason"]
+    assert not ran, "the policy was installed anyway"
+    assert "policy.ground_pick_period" not in listing_of(writer)
+
+
+def test_a_policy_trained_at_the_same_period_is_installed(tmp_path):
+    writer = make_writer(tmp_path)
+    agent, client, _ = make_agent(
+        tmp_path, [], writer=writer, config={"policy.allow_community": True}
+    )
+    agent._execute(
+        _command(
+            "policy.install",
+            {
+                "class": "c",
+                "repo": "o/n",
+                "period_s": 13.457143,
+                "trained_period_s": 13.457143,
+            },
+        )
+    )
+    assert client.results[0]["status"] == "ok"
+    assert "policy.ground_pick_period" in listing_of(writer)
+
+
+def test_a_policy_that_does_not_say_how_it_was_trained_is_installed(tmp_path):
+    # Most of the catalogue does not say, and a guess would be worse than
+    # quiet: the check is there when the number is there.
+    writer = make_writer(tmp_path)
+    agent, client, _ = make_agent(
+        tmp_path, [], writer=writer, config={"policy.allow_community": True}
+    )
+    agent._execute(
+        _command("policy.install", {"class": "c", "repo": "o/n", "period_s": 13.457143})
+    )
+    assert client.results[0]["status"] == "ok"
+
+
 def test_an_install_that_is_not_a_phase_says_nothing_about_disturbances(tmp_path):
     agent, client, _ = make_agent(tmp_path, [])
     agent._execute(

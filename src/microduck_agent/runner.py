@@ -310,6 +310,26 @@ class Agent:
                     "a class-c policy needs its period_s, because the daemon discards the "
                     "manifest's copy and drives the phase at the robot's own value"
                 )
+            # The period the policy was *trained* at, if the site knows it. The
+            # daemon drives the phase at the period it is given and takes the
+            # controls back at 70% of the cycle, so a policy trained at one
+            # rate and driven at another does not play the way it was
+            # trained — the move comes up short, or plays fast.
+            #
+            # The threshold is the publish pipeline's own: it warns when the
+            # run's period and the manifest's differ by more than a
+            # millisecond (`scripts/publish_from_run.py`), so the same
+            # difference means the same thing on both sides.
+            trained = robotconfig.as_float(args.get("trained_period_s"))
+            if trained is not None and abs(trained - wanted) > 1e-3:
+                return (
+                    f"this policy was trained with a phase period of {trained:g} s, but it "
+                    f"would be installed at {wanted:g} s. The daemon drives the phase at the "
+                    "period it is given and takes the controls back at 70% of the cycle, so "
+                    "the move would not play the way it was trained. It has to be retrained "
+                    "with the motion's own period (scripts/phase_recipe.py) or published with "
+                    "the period it was trained at."
+                )
             actual = robotconfig.ground_pick_period(config)
             if actual is None or abs(actual - wanted) > 0.0005:
                 # The owner has forbidden config writes, so the period cannot

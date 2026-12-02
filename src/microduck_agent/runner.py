@@ -423,15 +423,18 @@ class Agent:
                 f"daemon restarts: sudo systemctl restart robotd"
             )
         self._log({"event": "reloaded"})
-        # The duck was disturbed twice, and the owner should be told so rather
-        # than find out from the duck. Upstream treats both the slot change
-        # and the reload as things that interrupt: the robot goes home before
-        # each one and comes back after.
+        # The duck was disturbed, and the owner should be told so rather
+        # than find out from the duck. Upstream's own rule
+        # (`change_disturbs`): a **reload** disturbs whatever is in motion,
+        # and a seated robot is disturbed by nothing. A *slot* change
+        # disturbs only when it replaces the network that is currently
+        # driving — so installing a ground-pick policy while the duck is
+        # standing does not, and installing one while it is mid-pick does.
         return (
             "the policy is installed and robotd was told to re-read its config. "
-            "Upstream treats the slot change and the reload as two disturbances, "
-            "so a standing duck goes home for the first and comes back for the "
-            "second."
+            "The reload sends the duck home if it is up — upstream treats a "
+            "reload as a change that disturbs whatever is in motion — so a "
+            "standing duck will sit down and stand up again."
         )
 
     def _report(

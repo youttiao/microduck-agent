@@ -197,9 +197,9 @@ daemon's config did not:
 }
 ```
 
-The second is a phase install that succeeded and did disturb the duck —
-upstream treats the slot change and the reload as two interruptions, so a
-standing duck goes home twice:
+The second is a phase install that succeeded and did disturb the duck — the
+reload sends it home if it is up, because upstream treats a reload as a
+change that disturbs whatever is in motion:
 
 ```json
 {
@@ -207,7 +207,7 @@ standing duck goes home twice:
   "command_id": "cmd_01J...",
   "op": "policy.install",
   "status": "ok",
-  "note": "the policy is installed and robotd was told to re-read its config. Upstream treats the slot change and the reload as two disturbances, so a standing duck goes home for the first and comes back for the second."
+  "note": "the policy is installed and robotd was told to re-read its config. The reload sends the duck home if it is up — upstream treats a reload as a change that disturbs whatever is in motion — so a standing duck will sit down and stand up again."
 }
 ```
 
@@ -579,8 +579,9 @@ should expect it in this order:
 
 Step 4 is a *prepare*-tier action — it changes what the robot will do — but
 upstream treats a reload as a change that disturbs the robot, so a duck that
-is standing goes home first. That is the safe direction, and it is the site's
-job to say so rather than to hide it.
+is up and moving goes home first (a seated one is disturbed by nothing). That
+is the safe direction, and it is the site's job to say so rather than to hide
+it.
 
 Two things about step 4 that are not obvious:
 
@@ -589,10 +590,27 @@ Two things about step 4 that are not obvious:
   so the key the agent wrote into the owner layer is picked up by the reload,
   and not a moment before. (A slot change does *not* re-read the file: it
   clones the parameters the daemon is already holding. That is why the reload
-  is needed at all, and why the reload has to come after the install.)
-* It is a **second** disturbance, not a repetition of the first. Step 3
-  changes a slot, which is its own go-home-and-swap; step 4 rebuilds every
-  network. A standing duck goes home twice.
+  is needed at all.)
+* **The order is install-then-reload, and the reason is the download.**
+  `robotctl policy load` fetches the policy from the Hub *before* it asks the
+  daemon to apply it. Reloading first would therefore leave the robot's own
+  ground pick running at the community policy's period for the whole
+  download — a network driven at a rate it was not trained for, which is the
+  failure this whole check exists to prevent, and a longer one. This way the
+  window is only the reload's own round trip, and the reload's go-home
+  interrupts any pick in progress anyway.
+
+What that window means, precisely: the controller the slot change builds comes
+from the parameters the daemon is already holding, which do not yet include the
+period the agent just wrote. A duck that is picking in that moment finishes
+that cycle at the old rate; the next one is at the right one.
+
+The reload disturbs the duck — but the *slot change* usually does not.
+Upstream's rule (`change_disturbs`): a **reload** disturbs whatever is in
+motion, and a **seated** robot is disturbed by nothing. A *slot* change
+disturbs only when it replaces the network that is currently driving — so
+installing a ground-pick policy while the duck is standing leaves it
+standing, and installing one while it is mid-pick takes it home first.
 
 What the site may and may not claim about a class-`c` install: the agent can
 prove that the period is in the robot's config and that the daemon reloaded

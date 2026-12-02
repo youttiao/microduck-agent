@@ -727,10 +727,10 @@ def test_a_phase_policy_tells_the_daemon_to_re_read_its_config(tmp_path):
     assert agent.reloaded, "robotd only re-reads [policy] when it is told to"
 
 
-def test_a_phase_install_says_the_duck_was_disturbed_twice(tmp_path):
-    # Upstream treats the slot change and the reload as two interruptions:
-    # the robot goes home before each and comes back after. The owner should
-    # be told, rather than finding out from the duck.
+def test_a_phase_install_says_the_duck_was_disturbed(tmp_path):
+    # Upstream's rule (`change_disturbs`): a reload disturbs whatever is in
+    # motion, and a seated robot is disturbed by nothing. The owner should be
+    # told, rather than finding out from the duck.
     agent, client, _ = make_agent(tmp_path, [])
     agent._execute(
         _command(
@@ -739,8 +739,11 @@ def test_a_phase_install_says_the_duck_was_disturbed_twice(tmp_path):
         )
     )
     note = client.results[0].get("note") or ""
-    assert "two disturbances" in note
-    assert "goes home" in note
+    assert "re-read its config" in note
+    assert "sends the duck home" in note
+    # The slot change only disturbs when it replaces the network that is
+    # driving, so the note does not claim the duck was interrupted twice.
+    assert "twice" not in note
 
 
 def test_an_install_that_is_not_a_phase_says_nothing_about_disturbances(tmp_path):

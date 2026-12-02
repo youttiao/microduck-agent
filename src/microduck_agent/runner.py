@@ -209,11 +209,29 @@ class Agent:
             self._log({"event": "refused", "op": op_name, "reason": reason})
             return
 
-        # Pre-flight. Two things can make an install succeed and still leave
-        # the robot wrong, and both are silent from the daemon's side. This
-        # runs after every refusal above it, because it can WRITE to the
-        # robot's config: a command that was never going to run must not
-        # change a file on the way to being turned away.
+        # The rate limit, before anything is written. A command turned away
+        # for being too frequent must not change a file on the way to being
+        # turned away.
+        if not self.limiter.allow(tier, now=self.clock()):
+            reason = f"too many {tier} commands in the last minute"
+            self._report(command_id, "refused", reason=reason, op=op_name)
+            self._log({"event": "refused", "op": op_name, "reason": reason})
+            return
+
+        # Pre-flight. One setting has to be right before a community policy
+        # can be fetched at all, and it lives in the robot's user config
+        # layer — the file upstream intends the owner to write, and the only
+        # file of the two that a broken value does not stop the robot.
+        #
+        # `policy.allow_community` is the gate on the *fetch*, so it has to
+        # be in place before the install runs. It is `Live` for the daemon
+        # that reads it — updaterd re-reads the merged layers before every
+        # fetch — so writing it needs no reload.
+        #
+        # The phase period is NOT written here. It is written *after* the
+        # install, because an install that fails must leave the robot exactly
+        # as it was: a period written before a failed install is a robot
+        # driving its own ground pick at a rate nobody trained it for.
         note = None
         if op_name == "policy.install":
             refusal = self._prepare_install(args)
@@ -221,12 +239,6 @@ class Agent:
                 self._report(command_id, "refused", reason=refusal, op=op_name)
                 self._log({"event": "refused", "op": op_name, "reason": refusal})
                 return
-
-        if not self.limiter.allow(tier, now=self.clock()):
-            reason = f"too many {tier} commands in the last minute"
-            self._report(command_id, "refused", reason=reason, op=op_name)
-            self._log({"event": "refused", "op": op_name, "reason": reason})
-            return
 
         outcome = self.run(argv)
         if isinstance(nonce, str) and nonce:
@@ -236,15 +248,18 @@ class Agent:
 
         # A phase policy needs the daemon to re-read its config, because the
         # period it was trained at lives in a file the daemon only reads when
-        # it is told to.
-        if outcome.status == "ok" and op_name == "policy.install":
-            note = self._reload_after_install(args)
+        # it is told to. And the period is written after the install, so a
+        # failed install leaves the robot as it was.
+        status = outcome.status
+        reason = None
+        if status == "ok" and op_name == "policy.install":
+            status, reason, note = self._settle_phase_install(args)
 
         # The list of what is installed has just changed, if it changed.
         if outcome.status == "ok" and op_name in ("policy.install", "policy.remove", "pad.bind"):
             self._refresh_policies(force=True)
 
-        self._report(command_id, outcome.status, outcome=outcome, note=note, op=op_name)
+        self._report(command_id, status, outcome=outcome, reason=reason, note=note, op=op_name)
         self._log(
             {
                 "event": "ran",
@@ -259,31 +274,52 @@ class Agent:
             self._last_health = {"raw": outcome.stdout[-2000:], "degraded": _looks_degraded(outcome.stdout)}
 
     def _prepare_install(self, args: dict) -> str | None:
-        """Make the robot able to take this policy, or say why it cannot.
+        """Make the robot able to fetch this policy, or say why it cannot.
 
-        Two settings have to be right before a community policy can be
-        installed and driven correctly, and both of them live in the robot's
-        user config layer — the file upstream intends the owner to write, and
-        the only file of the two that a broken value does not stop the robot.
+        One setting has to be right before a community policy can be fetched
+        at all, and it lives in the robot's user config layer — the file
+        upstream intends the owner to write, and the only file of the two
+        that a broken value does not stop the robot.
 
         ``policy.allow_community``
             Whether the daemon will fetch a repo outside ``pollen-robotics``
             at all. Every policy we publish is one, so without this the
             install fails with a message that says nothing about which key is
-            wrong.
+            wrong. Updaterd re-reads the merged layers before every fetch, so
+            writing it takes effect at once — no reload, no restart.
 
-        ``policy.ground_pick_period``
-            The length of one ground-pick cycle, for a class-c policy. The
-            daemon **discards** the manifest's copy and drives the phase at
-            the robot's own value, so a mismatch installs a policy that moves
-            plausibly and wrongly — the failure this whole check exists for.
+        The phase period is **not** set here. It is set after the install has
+        succeeded, so that an install which fails leaves the robot exactly as
+        it was.
 
-        The agent writes them when it is allowed to, and refuses with the
-        owner's exact manual step when it is not.
+        The agent writes what it is allowed to, and refuses with the owner's
+        exact manual step when it is not.
         """
         config = self.config_reader()
         if config is None:
             return "could not read the robot's configuration, so the install was not attempted"
+
+        # A phase policy that arrives without its period cannot be installed
+        # *correctly*, and refusing before the install is better than
+        # installing it and failing afterwards.
+        if str(args.get("class")) == "c":
+            raw_period = args.get("period_s")
+            wanted = robotconfig.as_float(raw_period)
+            if wanted is None:
+                return (
+                    "a class-c policy needs its period_s, because the daemon discards the "
+                    "manifest's copy and drives the phase at the robot's own value"
+                )
+            actual = robotconfig.ground_pick_period(config)
+            if actual is None or abs(actual - wanted) > 0.0005:
+                # The owner has forbidden config writes, so the period cannot
+                # be set. Refuse **here**, before the install, rather than
+                # install a policy the robot cannot drive correctly.
+                if not self.settings.allow_config_writes:
+                    return self._manual_step(
+                        "policy.ground_pick_period",
+                        raw_period if isinstance(raw_period, str) else wanted,
+                    )
 
         allowed = robotconfig.allow_community(config)
         if allowed is not True:
@@ -295,27 +331,73 @@ class Agent:
                     "this robot still refuses community policies after the agent wrote "
                     "policy.allow_community, so the install was not attempted"
                 )
-
-        if str(args.get("class")) == "c":
-            raw_period = args.get("period_s")
-            wanted = robotconfig.as_float(raw_period)
-            if wanted is None:
-                return (
-                    "a class-c policy needs its period_s, because the daemon discards the "
-                    "manifest's copy and drives the phase at the robot's own value"
-                )
-            actual = robotconfig.ground_pick_period(config)
-            if actual is None or abs(actual - wanted) > 0.0005:
-                # The TEXT the number arrived as is what gets written, so the
-                # period a phase policy was trained at is copied into the
-                # robot's config and not re-rendered from a float on the way.
-                problem = self._ensure_config(
-                    "policy.ground_pick_period",
-                    raw_period if isinstance(raw_period, str) else wanted,
-                )
-                if problem:
-                    return problem
         return None
+
+    def _settle_phase_install(self, args: dict) -> tuple[str, str | None, str | None]:
+        """Set the phase period and re-read the config, after a phase install.
+
+        Returns the status the result should carry, the reason for it, and
+        the note.
+
+        The period is written **after** the install, not before it. The
+        install can fail — the Hub is down, the repo does not exist, the
+        policy does not load — and a period written before a failed install
+        is a robot left driving its own ground pick at a rate nobody trained
+        it for, with nothing on the duck saying so.
+
+        The reload is what makes the period reach the daemon: ``robotd``
+        reads ``[policy]`` once at startup and then only when it is told
+        to, and a *slot* change does not re-read the file — it applies the
+        parameters the daemon is already holding.
+        """
+        if str(args.get("class")) != "c":
+            return "ok", None, None
+
+        raw_period = args.get("period_s")
+        wanted = robotconfig.as_float(raw_period)
+        if wanted is None:
+            # `_prepare_install` refuses this before the install, so it
+            # cannot normally happen. If it does, the install stands and the
+            # period does not.
+            return (
+                "failed",
+                "the policy is installed, but no period came with it, so the robot will "
+                "drive the phase at its own rate — which is not the rate this policy was "
+                "trained at",
+                None,
+            )
+
+        # The daemon's own view of the period. What is read here is the
+        # *file*, so a period that is already right still needs the reload
+        # below — the file being right is not the daemon's memory being
+        # right.
+        config = self.config_reader()
+        actual = robotconfig.ground_pick_period(config) if config is not None else None
+        if actual is None or abs(actual - wanted) > 0.0005:
+            problem = self._ensure_config(
+                "policy.ground_pick_period",
+                raw_period if isinstance(raw_period, str) else wanted,
+            )
+            if problem:
+                # The policy is installed and the period is not set, so the
+                # robot would drive the phase at the wrong rate — the one
+                # failure this whole check exists for. Say so, and say what
+                # to type.
+                value = raw_period if isinstance(raw_period, str) else wanted
+                reason = (
+                    "the policy is installed, but the period it was trained at could not "
+                    f"be set ({problem}), so the robot will drive the phase at its own "
+                    "rate — which is not the rate this policy was trained at"
+                )
+                note = (
+                    "the policy is installed, but the period it was trained at could not "
+                    "be set, so the robot will drive the phase at its own rate. Set it by "
+                    f"hand: sudo microduck-agent config --key policy.ground_pick_period "
+                    f"--value {value}"
+                )
+                return "failed", reason, note
+
+        return "ok", None, self._reload_after_install(args)
 
     def _ensure_config(self, key: str, value: Any) -> str | None:
         """Put one key in the robot's user layer, or say why it cannot.
@@ -399,7 +481,11 @@ class Agent:
             f"this robot would drive a phase at a different rate than this policy was "
             f"trained at, and the daemon discards the manifest's copy — so the robot's "
             f"own value has to be {value}. Set it, on the robot:\n"
-            f"    sudo robotctl configure      # [policy] ground_pick_period = {value}"
+            f"    sudo microduck-agent config --key policy.ground_pick_period "
+            f"--value {value}\n"
+            f"  (that writes the file and tells robotd to re-read it; "
+            f"`sudo robotctl configure` and editing [policy] ground_pick_period does "
+            f"the same by hand, but it is a terminal UI)"
         )
 
     def _reload_after_install(self, args: dict) -> str | None:

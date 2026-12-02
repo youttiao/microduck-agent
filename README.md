@@ -126,9 +126,23 @@ that gate, which is why it checks the type itself.
 
 A phase policy (class `c`) is installed at the period it was trained at, and
 that period lives in a file the daemon reads once at startup and then only
-when it is told to. So after the install the agent asks `robotd` to re-read
-`[policy]` (`robot.reloadPolicies`, over its local socket). Without that the
-duck keeps the rate it had — which is the wrong rate, plausibly.
+when it is told to. So the install is a sequence, and the order is the point:
+
+1. make sure `policy.allow_community` is on — it gates the *fetch*, and
+   updaterd re-reads the merged layers before every fetch, so it takes effect
+   at once, with no reload;
+2. `robotctl policy load ground_pick <repo>` — the policy is installed, and
+   the slot is written into the owner layer;
+3. write the period into the owner layer;
+4. ask `robotd` to re-read `[policy]` (`robot.reloadPolicies`, over its local
+   socket). Without that the duck keeps the rate it had — which is the wrong
+   rate, plausibly.
+
+**The period is written after the install, not before it.** An install can
+fail — the Hub is down, the repo does not exist, the policy does not load —
+and a period written before a failed install is a robot left driving its own
+ground pick at a rate nobody trained it for, with nothing on the duck saying
+so. A failed install leaves the robot exactly as it was.
 
 * The reload re-reads the **merged** layers, so the key the agent wrote into
   the owner layer takes effect there and not before. The install itself does
@@ -139,8 +153,8 @@ duck keeps the rate it had — which is the wrong rate, plausibly.
   pose is the **standing** one, so a walking duck stops and settles into a
   neutral stance rather than sitting down. A duck that is sitting is disturbed
   by nothing.
-* The order — install, then reload — is deliberate. `robotctl policy load`
-  downloads from the Hub *before* it asks the daemon to apply the policy, so
+* The reload comes **after** the install, because `robotctl policy load`
+  downloads from the Hub *before* it asks the daemon to apply the policy:
   reloading first would leave the robot's own ground pick running at the
   community policy's period for the whole download.
 

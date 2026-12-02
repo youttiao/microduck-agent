@@ -748,6 +748,114 @@ def test_a_phase_install_says_the_duck_was_disturbed(tmp_path):
     assert "twice" not in note
 
 
+# ── the order of a phase install ─────────────────────────────────────────────
+#
+# The period is written **after** the policy is installed. An install that
+# fails — the Hub is down, the repo does not exist, the policy does not load
+# — must leave the robot exactly as it was, and a period written before a
+# failed install is a robot driving its own ground pick at a rate nobody
+# trained it for, with nothing on the duck saying so.
+
+
+def test_the_period_is_written_after_the_policy_is_installed(tmp_path):
+    writer = make_writer(tmp_path)
+    at_load: list[dict] = []
+
+    def _run(argv: list[str]):
+        from microduck_agent.executor import Outcome
+
+        if argv[1:3] == ["policy", "load"]:
+            # What the config held at the moment the policy was loaded.
+            at_load.append(listing_of(writer))
+        return Outcome(status="ok", exit_code=0, stdout="ok\n")
+
+    agent, client, _ = make_agent(
+        tmp_path, [], run=_run, writer=writer, config={"policy.allow_community": True}
+    )
+    agent._execute(
+        _command("policy.install", {"class": "c", "repo": "o/n", "period_s": 13.457143})
+    )
+    assert client.results[0]["status"] == "ok"
+    assert at_load, "the policy was never loaded"
+    assert "policy.ground_pick_period" not in at_load[0], (
+        "the period was in the file before the policy was loaded"
+    )
+    assert "policy.ground_pick_period" in listing_of(writer)
+
+
+def test_an_install_that_fails_leaves_the_period_unwritten(tmp_path):
+    def _run(argv: list[str]):
+        from microduck_agent.executor import Outcome
+
+        return Outcome(status="failed", exit_code=1, stdout="", stderr="the fetch failed\n")
+
+    writer = make_writer(tmp_path)
+    agent, client, _ = make_agent(
+        tmp_path, [], run=_run, writer=writer, config={"policy.allow_community": True}
+    )
+    agent._execute(
+        _command("policy.install", {"class": "c", "repo": "o/n", "period_s": 13.457143})
+    )
+    assert client.results[0]["status"] == "failed"
+    assert "policy.ground_pick_period" not in listing_of(writer)
+
+
+def test_a_period_that_cannot_be_written_is_not_reported_as_a_success(tmp_path):
+    # The policy is installed and the period is not set, so the robot would
+    # drive the phase at the wrong rate. That must not read as a clean
+    # success, and the owner has to be told what to type.
+    class _RefusesThePeriod(userlayer.ConfigWriter):
+        def ensure(self, key, value):
+            if key == "policy.ground_pick_period":
+                raise userlayer.ConfigError("the file is read-only")
+            return super().ensure(key, value)
+
+    writer = _RefusesThePeriod(
+        base_path=tmp_path / "base" / "robotd.toml",
+        user_path=tmp_path / "user" / "robotd.toml",
+        lock_path=tmp_path / "user" / "robotd.toml.lock",
+    )
+    agent, client, _ = make_agent(
+        tmp_path, [], writer=writer, config={"policy.allow_community": True}
+    )
+    agent._execute(
+        _command("policy.install", {"class": "c", "repo": "o/n", "period_s": 13.457143})
+    )
+    result = client.results[0]
+    assert result["status"] == "failed"
+    assert "own rate" in result["reason"]
+    note = result.get("note") or ""
+    assert "microduck-agent config --key policy.ground_pick_period" in note
+
+
+def test_a_command_turned_away_for_the_rate_limit_writes_nothing(tmp_path):
+    # The limiter is checked before anything is written: a command turned
+    # away must not change a file on the way to being turned away.
+    writer = make_writer(tmp_path)
+    agent, client, _ = make_agent(
+        tmp_path, [], writer=writer, config={"policy.allow_community": True}
+    )
+    for index in range(10):
+        agent._execute(
+            _command(
+                "policy.install",
+                {"class": "a", "repo": "o/n", "name": f"x{index}"},
+                nonce=f"n-{index}",
+            )
+        )
+    assert client.results[-1]["status"] == "ok"
+
+    agent._execute(
+        _command(
+            "policy.install",
+            {"class": "c", "repo": "o/n", "period_s": 13.457143},
+            nonce="n-too-many",
+        )
+    )
+    assert client.results[-1]["status"] == "refused"
+    assert "policy.ground_pick_period" not in listing_of(writer)
+
+
 def test_an_install_that_is_not_a_phase_says_nothing_about_disturbances(tmp_path):
     agent, client, _ = make_agent(tmp_path, [])
     agent._execute(

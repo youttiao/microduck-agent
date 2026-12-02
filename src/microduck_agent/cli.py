@@ -265,10 +265,22 @@ def _cmd_config(args: argparse.Namespace) -> int:
     print(f"{args.key} is now {value!r} (it was {previous})")
     print(f"written to {writer.user_path}")
     if args.key == "policy.ground_pick_period":
-        print(
-            "robotd only re-reads [policy] when it is told to. For this to take "
-            "effect now: sudo systemctl restart robotd"
-        )
+        # robotd reads [policy] once at startup and then only when it is told
+        # to, so the file being right is not the daemon's memory being right.
+        # A reload is the way to say so: a restart would cut motor control.
+        print("robotd only re-reads [policy] when it is told to. Telling it to:")
+        try:
+            from microduck_agent import ipc
+
+            ipc.reload_policies()
+            print("  robotd re-read its config — the new period is live now.")
+        except Exception as exc:  # noqa: BLE001 - any failure means the same thing here
+            print(
+                f"  robotd did not answer ({exc}) — it will read the file at its next "
+                "start, or run:\n"
+                "    sudo systemctl restart robotd\n"
+                "  (a restart cuts motor control; the reload above does not)"
+            )
     return 0
 
 

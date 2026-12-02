@@ -188,12 +188,30 @@ def _library_path(repo: str | None, filename: str) -> str:
     return f"/var/lib/robot/policies/{org}/{name}/v1/{filename}"
 
 
+def _snapshot(argv: list[str]) -> None:
+    """What the config looked like at the moment this command ran.
+
+    A log of commands cannot show the *order* of a phase install: whether
+    the period was already in the file when the policy was loaded, or went
+    in afterwards. So the fake records its own view of the config at the
+    moment of the command, and a test reads it back.
+    """
+    path = os.environ.get("FAKE_ROBOTCTL_SNAPSHOT")
+    if not path:
+        return
+    merged = _read_toml(os.environ.get("FAKE_ROBOTCTL_BASE", ""))
+    merged.update(_read_toml(os.environ.get("FAKE_ROBOTCTL_USER", "")))
+    with open(path, "a", encoding="utf-8") as handle:
+        handle.write(json.dumps({"argv": argv, "config": merged}) + "\n")
+
+
 def answer_stateful(argv: list[str]) -> tuple[int, str, str] | None:
     """The commands that change the fake robot's state."""
     state = load_state()
 
     if len(argv) == 4 and argv[:2] == ["policy", "load"]:
         slot, source = argv[2], argv[3]
+        _snapshot(argv)
         slots = state.setdefault("slots", {})
         slots[slot] = source
         save_state(state)

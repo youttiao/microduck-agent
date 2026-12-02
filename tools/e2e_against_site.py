@@ -155,6 +155,7 @@ def run(work: Path, site_agent, site_db) -> int:
     os.environ["PATH"] = f"{bindir}{os.pathsep}{os.environ['PATH']}"
     os.environ["FAKE_ROBOTCTL_STATE"] = str(work / "state.json")
     os.environ["FAKE_ROBOTCTL_LOG"] = str(work / "calls.log")
+    os.environ["FAKE_ROBOTCTL_SNAPSHOT"] = str(work / "snapshots.jsonl")
     (work / "state.json").write_text(json.dumps({"skills": ["polite-bow"]}))
 
     # ── a robot on the site, with a token ──────────────────────────────────
@@ -197,6 +198,10 @@ def run(work: Path, site_agent, site_db) -> int:
         user_path=work / "lib" / "robotd.toml",
         lock_path=work / "lib" / "robotd.toml.lock",
     )
+    # The fake reads the same two files the daemon reads, so its snapshot of
+    # the config is the real merged view.
+    os.environ["FAKE_ROBOTCTL_BASE"] = str(base)
+    os.environ["FAKE_ROBOTCTL_USER"] = str(work / "lib" / "robotd.toml")
     agent = Agent(
         settings,
         client,
@@ -297,6 +302,33 @@ def run(work: Path, site_agent, site_db) -> int:
         and "ground_pick_period" not in base.read_text(encoding="utf-8"),
         base.read_text(encoding="utf-8"),
     )
+
+    print("the order of the phase install")
+    # The period is written **after** the policy is loaded, so an install
+    # that fails leaves the robot exactly as it was. A log of commands
+    # cannot show that; the fake's snapshot of the config at the moment of
+    # the load can.
+    snapshots = []
+    snap_path = work / "snapshots.jsonl"
+    if snap_path.exists():
+        snapshots = [
+            json.loads(line)
+            for line in snap_path.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+    loads = [s for s in snapshots if s["argv"][:2] == ["policy", "load"]]
+    check("a policy was loaded", bool(loads), str(snapshots))
+    ground = [s for s in loads if s["argv"][2] == "ground_pick"]
+    check("the phase policy was loaded", bool(ground), str(loads))
+    if ground:
+        # The first one. Later phase loads see a period already in the file,
+        # from the first phase install — which is the point of the order:
+        # the period goes in *after* the policy, never before it.
+        check(
+            "the period was not in the file when the phase policy was loaded",
+            "policy.ground_pick_period" not in ground[0]["config"],
+            str(ground[0]["config"]),
+        )
 
     print("heartbeat")
     agent._maybe_heartbeat()

@@ -166,10 +166,22 @@ agent stops polling and says so).
 }
 ```
 
-`status` is one of `ok` (the command ran and exited 0), `failed` (it ran and
-exited non-zero), or `refused` (the agent declined it — not armed, not in the
-allowlist, a stale nonce, a malformed request). A `refused` result carries a
-`reason` string.
+`status` is one of:
+
+- **`ok`** — the operation reached the state it was asked for. A phase
+  install whose *reload* failed is still `ok`: the policy is installed and
+  the config file is right; only the daemon has to re-read it, and it will
+  at its next start.
+- **`failed`** — it did not, and the robot's own configuration is wrong: the
+  phase period could not be set, so the robot would drive the phase at a
+  rate nobody trained it for. Only the owner can fix that, and the `note`
+  says the line to type. A command that ran and exited non-zero is
+  `failed` too.
+- **`refused`** — the agent declined it before touching the robot: not
+  armed, not in the allowlist, a stale nonce, a malformed request, or a
+  phase policy that arrived without its period.
+
+A `refused` result carries a `reason` string, and so does a `failed` one.
 
 ```json
 {
@@ -213,10 +225,12 @@ change that disturbs whatever is in motion:
 
 **response `200`** — `{}`.
 
-A command whose result never arrives is retried by the server at most
-`RESULT_RETRY` times (default 2), and only for `status: failed` — **never**
-for a command that actually did something. The agent's own nonce memory is
-what stops a double execution.
+A command is offered **once**: the server hands it over in one poll and
+never offers it again — a command marked `sent` is not re-queued, not on the
+next poll, not ever. So a result that never arrives leaves the command in
+`sent`, and the owner's page shows it as sent with no result. The agent's own
+nonce memory is what stops a double execution if the same command arrives
+twice.
 
 ### `POST /heartbeat`
 
@@ -566,18 +580,34 @@ copied for the file's sake; the value is the same either way.
 A class-`c` install is the only one with a sequence in it, and the site
 should expect it in this order:
 
-1. The agent checks the robot's `ground_pick_period` against the policy's.
-2. If they differ, the agent writes the policy's value into the owner layer
-   and checks the daemon took it. If the daemon did not, the file is put back
-   and the install is **refused** — the site sees `status: refused` with the
-   reason.
-3. The agent runs `robotctl policy load ground_pick <repo>`.
-4. The agent asks `robotd` to re-read `[policy]` from disk
+1. The agent checks that the command carries the policy's period, and that
+   it is allowed to write the robot's config. A class-`c` policy that
+   arrives without its period is **refused** before anything happens —
+   installing a phase policy the robot cannot drive correctly is worse than
+   not installing it.
+2. The agent makes sure `policy.allow_community` is on. That one has to be
+   in place **before** the install: it is the gate on the *fetch*, and
+   updaterd re-reads the merged layers before every fetch, so it takes
+   effect at once — no reload, no restart.
+3. The agent runs `robotctl policy load ground_pick <repo>`. If that fails,
+   the install is over and **the robot is exactly as it was** — in
+   particular the period was never written.
+4. The agent writes the policy's period into the owner layer, and checks
+   the daemon took it. If the daemon did not, the file is put back.
+5. The agent asks `robotd` to re-read `[policy]` from disk
    (`robot.reloadPolicies` over `/run/robotd.sock`). Without this the daemon
    keeps the rate it read at startup, which is the wrong rate the write was
    meant to fix.
 
-Step 4 is a *prepare*-tier action — it changes what the robot will do — but
+**The order is the point, not a detail.** The period is written *after* the
+install, not before it. An install can fail — the Hub is down, the repo does
+not exist, the policy does not load — and a period written before a failed
+install is a robot left driving its own ground pick at a rate nobody trained
+it for, with nothing on the duck saying so. The site's own instructions
+(`i.sh`, the install pages) do the same thing in the same order, and the
+agent's order matches them.
+
+Step 5 is a *prepare*-tier action — it changes what the robot will do — but
 upstream treats a reload as a change that disturbs the robot, so a duck that
 is up and moving goes home first (a seated one is disturbed by nothing). "Home"
 is the **standing** home pose — upstream's own words: *"The home pose is the
@@ -585,7 +615,7 @@ standing one"* — so the duck stops what it was doing and settles into a
 neutral stance; it does not sit down. That is the safe direction, and it is
 the site's job to say so rather than to hide it.
 
-Two things about step 4 that are not obvious:
+Two things about step 5 that are not obvious:
 
 * The reload re-reads the **merged** layers, not the base file. `robotd`'s
   reload calls `Params::load`, which at the provisioned path is base + owner —

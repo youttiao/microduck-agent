@@ -182,8 +182,10 @@ allowlist, a stale nonce, a malformed request). A `refused` result carries a
 ```
 
 A result may carry a `note` — a thing that happened **after** the command ran
-and did not change its status. The one that matters today: a phase policy
-whose install succeeded but whose reload of the daemon's config did not.
+and did not change its status. There are two today.
+
+The first is a phase policy whose install succeeded but whose reload of the
+daemon's config did not:
 
 ```json
 {
@@ -192,6 +194,20 @@ whose install succeeded but whose reload of the daemon's config did not.
   "op": "policy.install",
   "status": "ok",
   "note": "the policy is installed, but robotd was not told to re-read its config (cannot reach robotd at /run/robotd.sock), so it may still drive the phase at the old rate until the daemon restarts: sudo systemctl restart robotd"
+}
+```
+
+The second is a phase install that succeeded and did disturb the duck —
+upstream treats the slot change and the reload as two interruptions, so a
+standing duck goes home twice:
+
+```json
+{
+  "agent_id": "agt_01J...",
+  "command_id": "cmd_01J...",
+  "op": "policy.install",
+  "status": "ok",
+  "note": "the policy is installed and robotd was told to re-read its config. Upstream treats the slot change and the reload as two disturbances, so a standing duck goes home for the first and comes back for the second."
 }
 ```
 

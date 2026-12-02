@@ -727,6 +727,31 @@ def test_a_phase_policy_tells_the_daemon_to_re_read_its_config(tmp_path):
     assert agent.reloaded, "robotd only re-reads [policy] when it is told to"
 
 
+def test_a_phase_install_says_the_duck_was_disturbed_twice(tmp_path):
+    # Upstream treats the slot change and the reload as two interruptions:
+    # the robot goes home before each and comes back after. The owner should
+    # be told, rather than finding out from the duck.
+    agent, client, _ = make_agent(tmp_path, [])
+    agent._execute(
+        _command(
+            "policy.install",
+            {"class": "c", "repo": "o/n", "period_s": 13.457143},
+        )
+    )
+    note = client.results[0].get("note") or ""
+    assert "two disturbances" in note
+    assert "goes home" in note
+
+
+def test_an_install_that_is_not_a_phase_says_nothing_about_disturbances(tmp_path):
+    agent, client, _ = make_agent(tmp_path, [])
+    agent._execute(
+        _command("policy.install", {"class": "a", "repo": "o/n", "name": "x"})
+    )
+    assert client.results[0]["status"] == "ok"
+    assert not client.results[0].get("note")
+
+
 def test_a_reload_that_fails_is_reported_but_the_install_stands(tmp_path):
     from microduck_agent import ipc
 

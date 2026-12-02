@@ -423,7 +423,16 @@ class Agent:
                 f"daemon restarts: sudo systemctl restart robotd"
             )
         self._log({"event": "reloaded"})
-        return None
+        # The duck was disturbed twice, and the owner should be told so rather
+        # than find out from the duck. Upstream treats both the slot change
+        # and the reload as things that interrupt: the robot goes home before
+        # each one and comes back after.
+        return (
+            "the policy is installed and robotd was told to re-read its config. "
+            "Upstream treats the slot change and the reload as two disturbances, "
+            "so a standing duck goes home for the first and comes back for the "
+            "second."
+        )
 
     def _report(
         self,

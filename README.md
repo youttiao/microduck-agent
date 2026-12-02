@@ -110,7 +110,37 @@ When it writes, it:
   after one belongs to that skill and not to `[policy]`;
 * **checks the result against the daemon's own listing**
   (`robotctl configure --list --json`), and **puts the file back** if the
-  daemon did not take it.
+  daemon did not take it;
+* **checks the type** of what it wrote, the way the daemon's own loader does.
+  A parse is not enough: `allow_community = "yes"` is valid TOML and an
+  invalid setting.
+
+Every upstream writer — `robotctl configure`, `policy add`, `policy load`,
+`pad bind` — asks the daemon's own loader whether it would accept the file
+before putting it in place, and refuses with *"refusing to write a config
+robotd would reject"*. So the install is gated by the daemon's own rules; the
+agent's own write of these two keys is the one that does not pass through
+that gate, which is why it checks the type itself.
+
+### The phase install, and the one reload it needs
+
+A phase policy (class `c`) is installed at the period it was trained at, and
+that period lives in a file the daemon reads once at startup and then only
+when it is told to. So after the install the agent asks `robotd` to re-read
+`[policy]` (`robot.reloadPolicies`, over its local socket). Without that the
+duck keeps the rate it had — which is the wrong rate, plausibly.
+
+* The reload re-reads the **merged** layers, so the key the agent wrote into
+  the owner layer takes effect there and not before. The install itself does
+  not do this: `robotctl policy load` changes a *slot*, and a slot change
+  uses the parameters the daemon is already holding.
+* It **disturbs the duck**. Upstream treats a reload as a change that
+  interrupts whatever is in motion, so a duck that is up sits down and stands
+  up again. A seated duck is disturbed by nothing.
+* The order — install, then reload — is deliberate. `robotctl policy load`
+  downloads from the Hub *before* it asks the daemon to apply the policy, so
+  reloading first would leave the robot's own ground pick running at the
+  community policy's period for the whole download.
 
 ### Why a mistake here is survivable
 
@@ -119,7 +149,9 @@ ours:
 
 * A broken **owner layer** is *set aside*. The daemon logs it, runs on the
   base config, and reports itself **degraded** — naming the file. The robot
-  keeps walking.
+  keeps walking. "Broken" means a syntax error or a value of the wrong type;
+  a key this build does not know is pruned with a warning, not fatal. And the
+  verdict is from startup — the daemon does not re-check it while it runs.
 * A broken **base layer** is **fatal**. The daemon exits and systemd
   crash-loops it.
 

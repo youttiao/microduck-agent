@@ -44,6 +44,38 @@ base's list in before it first changes one. This module never writes an array
 and never rewrites the file wholesale — it edits one line, or adds one — so it
 cannot trigger that.
 
+What upstream does when it writes
+---------------------------------
+Every upstream writer — ``robotctl configure``, ``robotctl policy add``,
+``robotctl policy load``, ``robotctl pad bind`` — goes through one function,
+``robotd-params/src/edit.rs``'s ``write_through``, and that function does not
+trust what it is about to write:
+
+    let checked = match &self.base {
+        Some((base, _)) => Params::with_user_layer(base, &staged).map(|_| ()),
+        None => Params::load(&staged, true).map(|_| ()),
+    };
+    if let Err(e) = checked {
+        let _ = std::fs::remove_file(&staged);
+        return Err(format!("refusing to write a config robotd would reject: {e}"));
+    }
+
+So upstream stages the file, asks **the daemon's own loader** whether it
+would accept it, and only then renames it into place. The agent's install
+runs through that gate — ``robotctl policy load`` refuses with upstream's own
+words — so a config layer the daemon would reject fails the install loudly.
+
+Two consequences this module has to respect:
+
+* The one file the agent writes **on its own** does not pass through that
+  gate, so it checks itself: the file must parse, and the value must have
+  the **type** upstream declares. A parse is not enough — ``"yes"`` is valid
+  TOML and an invalid setting.
+* The agent's write is in the **owner** layer, and the reload re-reads the
+  **merged** layers (``robot.reloadPolicies`` calls ``Params::load``, which
+  at the provisioned path is base + owner). So a key written here takes
+  effect on the reload, and not a moment before.
+
 What it will write
 ------------------
 Two keys, and no others:
@@ -381,6 +413,49 @@ def _join(lines: list[str], trailing_newline: bool) -> str:
     return text
 
 
+def _check_type(text: str, key: str, kind: str) -> str | None:
+    """Does the key in this text hold a value of the kind upstream declares?
+
+    Upstream validates every config file it writes through the daemon's own
+    loader and refuses with *"refusing to write a config robotd would
+    reject"*. This agent writes one file on its own, so it owes that file the
+    same check — and a **type** is the thing a TOML parse cannot catch:
+    ``allow_community = "yes"`` is valid TOML and an invalid setting, and the
+    daemon's strict parse rejects it while ``tomllib`` is perfectly happy.
+
+    Upstream's kinds, from its own registry: ``policy.allow_community`` is a
+    ``Kind::Bool``, ``policy.ground_pick_period`` a ``Kind::OptionalFloat``.
+    A TOML integer is not a float, so ``ground_pick_period = 13`` would fail
+    this check — which is exactly why ``_float_literal`` writes ``13.0``.
+
+    ``None`` means "no complaint": the key is absent (the merged value is
+    decided elsewhere), the text does not parse (said already), or this
+    interpreter has no ``tomllib`` to check with.
+    """
+    try:
+        import tomllib  # type: ignore[import-not-found]
+    except ImportError:
+        return None
+    try:
+        parsed = tomllib.loads(text)
+    except Exception:  # noqa: BLE001 - the syntax check has already reported it
+        return None
+    node: Any = parsed
+    for part in key.split("."):
+        if not isinstance(node, dict) or part not in node:
+            return None
+        node = node[part]
+    if kind == "bool":
+        if not isinstance(node, bool):
+            return f"{key} would read back as {type(node).__name__}, not a boolean"
+    elif kind == "float":
+        # `bool` is not a `float`, but `isinstance(True, int)` is True in
+        # Python, so the check has to be the other way round from the bool's.
+        if isinstance(node, bool) or not isinstance(node, float):
+            return f"{key} would read back as {type(node).__name__}, not a number"
+    return None
+
+
 def _check_parses(text: str) -> str | None:
     """Does this parse as TOML? ``None`` if it does, or the reason if it does not.
 
@@ -537,6 +612,17 @@ class ConfigWriter:
         problem = _check_parses(new_user)
         if problem:
             change.error = f"the file this would write does not parse: {problem}"
+            return change
+
+        # A file that parses is not yet a file the daemon would accept: the
+        # types have to match the ones upstream declares, and only the
+        # daemon's own loader checks that. This write does not go through
+        # upstream's writer, so it does the check itself.
+        problem = _check_type(new_user, key, kind)
+        if problem:
+            change.error = (
+                f"the file this would write is not one robotd would accept: {problem}"
+            )
             return change
 
         still, merged = effective_value(base, new_user, key)

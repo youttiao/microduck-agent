@@ -294,3 +294,85 @@ def test_the_written_file_is_valid_toml(tmp_path):
     parsed = tomllib.loads(writer.user_path.read_text(encoding="utf-8"))
     assert parsed["policy"]["ground_pick_period"] == 13.457143
     assert parsed["policy"]["skill"][0]["name"] == "bow"
+
+
+# ── the type ──────────────────────────────────────────────────────────────────
+#
+# Upstream validates every config file it writes through the daemon's own
+# loader and refuses with *"refusing to write a config robotd would reject"*.
+# The agent's own write is the one that does not go through that gate, so it
+# checks the type itself: a value can be valid TOML and still be a setting
+# the daemon will not accept.
+
+
+def test_a_quoted_yes_is_valid_toml_and_not_a_setting():
+    assert userlayer._check_type(
+        '[policy]\nallow_community = "yes"\n', "policy.allow_community", "bool"
+    ) is not None
+
+
+def test_a_real_boolean_is_the_right_type():
+    assert (
+        userlayer._check_type(
+            "[policy]\nallow_community = true\n", "policy.allow_community", "bool"
+        )
+        is None
+    )
+
+
+def test_a_whole_number_of_seconds_is_an_integer_not_a_float():
+    # Upstream declares this key a float. `13` is a TOML integer, and while
+    # serde would take it, the daemon's editor writes `13.0` and so does the
+    # agent — a file that reads back as an integer is not the file it wrote.
+    assert userlayer._check_type(
+        "[policy]\nground_pick_period = 13\n", "policy.ground_pick_period", "float"
+    ) is not None
+    assert (
+        userlayer._check_type(
+            "[policy]\nground_pick_period = 13.0\n", "policy.ground_pick_period", "float"
+        )
+        is None
+    )
+
+
+def test_a_quoted_number_is_not_a_number():
+    assert userlayer._check_type(
+        '[policy]\nground_pick_period = "13"\n', "policy.ground_pick_period", "float"
+    ) is not None
+
+
+def test_a_key_that_is_not_there_is_not_a_type_problem():
+    # Whether the key is set at all is decided by the merged value, not here.
+    assert (
+        userlayer._check_type("[policy]\n", "policy.ground_pick_period", "float")
+        is None
+    )
+
+
+def test_a_file_that_does_not_parse_is_left_to_the_syntax_check():
+    assert (
+        userlayer._check_type("[policy\nbroken", "policy.allow_community", "bool")
+        is None
+    )
+
+
+def test_the_file_the_agent_writes_would_pass_the_type_check(tmp_path):
+    writer = make_writer(tmp_path)
+    writer.ensure("policy.allow_community", True)
+    writer.ensure("policy.ground_pick_period", "13")
+    text = writer.user_path.read_text(encoding="utf-8")
+    assert userlayer._check_type(text, "policy.allow_community", "bool") is None
+    assert userlayer._check_type(text, "policy.ground_pick_period", "float") is None
+
+
+def test_ensure_refuses_a_file_the_daemon_would_reject(tmp_path, monkeypatch):
+    # The agent's write is the one write that does not pass through
+    # upstream's validating writer, so it has to catch what that writer
+    # would have caught.
+    monkeypatch.setattr(userlayer, "format_value", lambda kind, value: '"yes"')
+    writer = make_writer(tmp_path)
+    change = writer.ensure("policy.allow_community", True)
+    assert change.error is not None
+    assert "robotd would accept" in change.error
+    assert not writer.user_path.exists()
+

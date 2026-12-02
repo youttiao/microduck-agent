@@ -510,6 +510,20 @@ key. The agent writes them itself, under upstream's own lock, atomically, by
 editing one line — and checks the result against the daemon's own listing,
 putting the file back if the daemon did not take it.
 
+The install that follows is **gated by upstream's own rules**, which is worth
+knowing: every upstream config writer — `robotctl configure`, `policy add`,
+`policy load`, `pad bind` — stages the file and asks the daemon's own loader
+whether it would accept it, and refuses with *"refusing to write a config
+robotd would reject"* if not. So a config layer the daemon cannot read fails
+the install loudly, with upstream's own words, rather than leaving the duck
+running something else.
+
+The agent's own write is the one write that does not pass through that gate,
+so it checks the same thing itself: the file must parse, **and the value must
+have the type upstream declares**. A parse is not enough — `allow_community =
+"yes"` is valid TOML and an invalid setting, and only the daemon's loader
+catches that.
+
 The owner can forbid this: `microduck-agent configure --no-allow-config-writes`
 makes the agent refuse those installs with the step to do by hand instead.
 
@@ -551,3 +565,23 @@ Step 4 is a *prepare*-tier action — it changes what the robot will do — but
 upstream treats a reload as a change that disturbs the robot, so a duck that
 is standing goes home first. That is the safe direction, and it is the site's
 job to say so rather than to hide it.
+
+Two things about step 4 that are not obvious:
+
+* The reload re-reads the **merged** layers, not the base file. `robotd`'s
+  reload calls `Params::load`, which at the provisioned path is base + owner —
+  so the key the agent wrote into the owner layer is picked up by the reload,
+  and not a moment before. (A slot change does *not* re-read the file: it
+  clones the parameters the daemon is already holding. That is why the reload
+  is needed at all, and why the reload has to come after the install.)
+* It is a **second** disturbance, not a repetition of the first. Step 3
+  changes a slot, which is its own go-home-and-swap; step 4 rebuilds every
+  network. A standing duck goes home twice.
+
+What the site may and may not claim about a class-`c` install: the agent can
+prove that the period is in the robot's config and that the daemon reloaded
+without error. It cannot prove that the daemon is *running* that period —
+`robot.policies` reports the policy names, not the rate, and there is no
+command that reports the effective `ground_pick_period`. The honest phrasing
+is "installed, and the robot was told to re-read its config", not "the duck is
+now moving at the right rate".

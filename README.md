@@ -135,8 +135,10 @@ duck keeps the rate it had — which is the wrong rate, plausibly.
   not do this: `robotctl policy load` changes a *slot*, and a slot change
   uses the parameters the daemon is already holding.
 * It **disturbs the duck**. Upstream treats a reload as a change that
-  interrupts whatever is in motion, so a duck that is up sits down and stands
-  up again. A seated duck is disturbed by nothing.
+  interrupts whatever is in motion: the robot *goes home* first — and the home
+  pose is the **standing** one, so a walking duck stops and settles into a
+  neutral stance rather than sitting down. A duck that is sitting is disturbed
+  by nothing.
 * The order — install, then reload — is deliberate. `robotctl policy load`
   downloads from the Hub *before* it asks the daemon to apply the policy, so
   reloading first would leave the robot's own ground pick running at the

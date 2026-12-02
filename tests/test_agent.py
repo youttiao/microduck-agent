@@ -729,8 +729,9 @@ def test_a_phase_policy_tells_the_daemon_to_re_read_its_config(tmp_path):
 
 def test_a_phase_install_says_the_duck_was_disturbed(tmp_path):
     # Upstream's rule (`change_disturbs`): a reload disturbs whatever is in
-    # motion, and a seated robot is disturbed by nothing. The owner should be
-    # told, rather than finding out from the duck.
+    # motion, and a seated robot is disturbed by nothing. And "goes home" is
+    # the *standing* home pose, so the duck settles rather than sits down.
+    # The owner should be told, rather than finding out from the duck.
     agent, client, _ = make_agent(tmp_path, [])
     agent._execute(
         _command(
@@ -740,7 +741,8 @@ def test_a_phase_install_says_the_duck_was_disturbed(tmp_path):
     )
     note = client.results[0].get("note") or ""
     assert "re-read its config" in note
-    assert "sends the duck home" in note
+    assert "home pose" in note
+    assert "the standing one" in note
     # The slot change only disturbs when it replaces the network that is
     # driving, so the note does not claim the duck was interrupted twice.
     assert "twice" not in note

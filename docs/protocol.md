@@ -207,7 +207,7 @@ change that disturbs whatever is in motion:
   "command_id": "cmd_01J...",
   "op": "policy.install",
   "status": "ok",
-  "note": "the policy is installed and robotd was told to re-read its config. The reload sends the duck home if it is up — upstream treats a reload as a change that disturbs whatever is in motion — so a standing duck will sit down and stand up again."
+  "note": "the policy is installed and robotd was told to re-read its config. The reload interrupts what the duck is doing and ramps it to the home pose — the standing one — so a walking duck stops and settles; a duck that is sitting stays sitting."
 }
 ```
 
@@ -579,9 +579,11 @@ should expect it in this order:
 
 Step 4 is a *prepare*-tier action — it changes what the robot will do — but
 upstream treats a reload as a change that disturbs the robot, so a duck that
-is up and moving goes home first (a seated one is disturbed by nothing). That
-is the safe direction, and it is the site's job to say so rather than to hide
-it.
+is up and moving goes home first (a seated one is disturbed by nothing). "Home"
+is the **standing** home pose — upstream's own words: *"The home pose is the
+standing one"* — so the duck stops what it was doing and settles into a
+neutral stance; it does not sit down. That is the safe direction, and it is
+the site's job to say so rather than to hide it.
 
 Two things about step 4 that are not obvious:
 

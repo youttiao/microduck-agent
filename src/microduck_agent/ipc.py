@@ -165,10 +165,11 @@ def reload_policies(
     failure the write was meant to prevent.
 
     The reload is not free of consequence: upstream treats it as a change
-    that disturbs the robot, so a robot that is standing goes home first.
-    That is why it belongs to the *prepare* tier and not to *actuate* — it
-    changes what the robot will do, and the robot's response to it is to sit
-    down, which is the safe direction.
+    that disturbs the robot, so the robot goes home first — and the home pose
+    is the *standing* one, so it stops what it was doing and settles rather
+    than sitting down. That is why it belongs to the *prepare* tier and not
+    to *actuate* — it changes what the robot will do, and the robot's
+    response to it is to come to rest, which is the safe direction.
     """
     return call(
         METHOD_RELOAD,

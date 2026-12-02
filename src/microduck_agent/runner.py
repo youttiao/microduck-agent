@@ -430,11 +430,16 @@ class Agent:
         # disturbs only when it replaces the network that is currently
         # driving — so installing a ground-pick policy while the duck is
         # standing does not, and installing one while it is mid-pick does.
+        #
+        # And "goes home" means the **standing** home pose — upstream says
+        # so: *"The home pose is the standing one"*. The duck does not sit
+        # down; it stops what it was doing and settles into a neutral
+        # stance.
         return (
             "the policy is installed and robotd was told to re-read its config. "
-            "The reload sends the duck home if it is up — upstream treats a "
-            "reload as a change that disturbs whatever is in motion — so a "
-            "standing duck will sit down and stand up again."
+            "The reload interrupts what the duck is doing and ramps it to the "
+            "home pose — the standing one — so a walking duck stops and settles; "
+            "a duck that is sitting stays sitting."
         )
 
     def _report(
